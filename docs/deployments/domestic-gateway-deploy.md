@@ -49,3 +49,19 @@
 1. **公网验收。** 业主在阿里云 ICP 备案控制台核对 `hongtaozhouji.com` 的网站备案和阿里云接入状态，按控制台提示补办或提交核查。解除拦截后，从公网复测 `curl -fsSI https://gw.hongtaozhouji.com/`、证书主机名校验以及带认证的 Bootstrap。网关和 Caddy 配置已保留，以便补验。 [阿里云网站备案阻断排查](https://help.aliyun.com/zh/icp-filing/basic-icp-service/web-site-for-the-record-to-block-1)
 2. **即梦授权和画布。** 账号持有人准备扫码后，以 `gateway-cn` 系统账号、`HOME=/var/lib/gateway-cn`、`--profile gateway-cn --region cn` 执行 `auth login --no-browser`。私下传递本次授权 URL，持有人扫码确认后，在同一环境用 `auth wait` 和 `auth account` 核对登录，再补录专用画布 UUID。启用前验证当前 CLI 的积分查询、单张生图和国内 CDN 直链交付。现有应用的积分调用使用 `user_credit`，生图调用预期一次 CLI 执行返回直链，当前 CLI 的公开画布命令需要单独验证这两条契约。 [扫码步骤](domestic-cli-install.md#下一步--用户扫码和一次真实生图验证) · [CLI 命令和输出字段](../surveys/dreamina-cli.md)
 3. **门店客户端实测。** 工作站测得公网 TCP 10443 可达，生产 Bootstrap 解密字段与海外门店入站一致。公网网关解除拦截后，从门店 Windows 客户端使用本次口令拉取订阅，建立 VLESS + REALITY 连接，并访问海外应用的回环目标。 [海外隧道验收](overseas-tunnel-acceptance.md)
+
+## 补充验收（协调者实测，2026-12-10 晚）
+
+即梦授权、画布补录与积分路径已闭环；即梦生图入口按铁律暂关。证据如下。
+
+| 项 | 实测 | 结论 |
+| --- | --- | --- |
+| 扫码授权 | `auth wait` 返回 `status=logged_in`，会话有效期至 2026-12-11 04:19（CST）。 | 登录态就绪。 |
+| 账号核验 | `auth account`：用户 8188069304745，可用积分 8653，VIP `maestro`（至 2027-04-15）。 | 账号与积分正常。 |
+| 专用画布 | 新建画布「门店印前专用」，UUID 已补录至服务器生产配置 `/var/lib/gateway-cn/config/config.json` 的 `--project-id`（不写入本文件）。 | 画布绑定完成。 |
+| 真实生图 | `node create image --run --wait` 成功（state=succeeded，2048×2048 PNG，8.7 MB，`creditsAmount=0`，VIP Flash 模型零积分）。 | 生图链路可用且免费。 |
+| CDN 直链 | CLI 1.5.2 公开契约无 URL 字段：`node create`/`node show`/`resource get`/`resource download` 输出均无图片直链；`resource download` 仅落地文件（违反零图片字节铁律）。 | **即梦生图入口 Phase 1 暂关**；客户端生图改走海外 Nano Banana 3（Gemini Key 已存海外机并验证有效）。待即梦 CLI 更新提供直链后，仅需改配置即可重开。 |
+| 积分路径修复 | 原 `user_credit` 子命令在 1.5.2 不存在（必败）。已改为可配置 `dreamina_credit_args`（生产填 `auth account`）并补 `available_credits` 键；pytest 27/27、smoke 通过，已部署。 | `GET /api/v1/jimeng/credit` 实测返回 `{"remaining_credit":8653}`。 |
+| generate 端点 | 持店员口令调用，CLI 完整执行约 18 秒后无直链，返回干净 `502 {"detail":"Dreamina generation unavailable"}`（非 500 崩溃）。 | 入口暂关行为符合预期。 |
+
+代码修复提交：`59c1afd`（gateway-cn 积分路径 + 即梦入口暂关说明）。
