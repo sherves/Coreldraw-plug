@@ -17,6 +17,6 @@
 ## 当前关键状态速览
 
 - 服务端全部已部署运行：gateway-cn（`127.0.0.1:18000`，公网入口 `gw.birdiecut.cn`）、海外隧道（`cdr-shop-xray`，TCP 10443）、gateway-overseas（`127.0.0.1:8000`，Nano Banana 3 已实测出图）。
-- 5090 上 Windows 真机构建已通过；CorelDRAW 2021 的 COM 附加正在修复，尚未完成端到端验收（见 HANDOFF.md §3.1）。
+- 5090 的 Windows 构建、CorelDRAW 2021 选框、PowerClip 与单步撤销已实测通过；客户端真实生图下载和 X4 终审仍待验收（见 HANDOFF.md §3.1）。
 - 即梦生图入口 Phase 1 暂关（CLI 1.5.2 无直链字段）；客户端生图走海外 Nano Banana 3。
 - Codex 订阅桥接未部署（选中 Codex 返回干净 502），需业主提供 3 账号凭证后才部署。

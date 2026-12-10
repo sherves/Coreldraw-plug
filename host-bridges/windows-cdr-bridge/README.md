@@ -6,7 +6,9 @@
 dotnet publish .\WindowsCdrBridge.csproj -c Release
 ```
 
-在与 CorelDRAW 相同的交互桌面和用户权限下启动边车。它通过 OLE Running Object Table 附加到已经运行的 CorelDRAW。无命令行参数时，边车在同一 STA 线程逐行处理 UTF-8 JSON-RPC 请求，以换行结束每个响应。stdout 仅用于协议，诊断输出到 stderr。
+在与 CorelDRAW 相同的交互桌面和用户权限下启动边车。边车要求当前 Windows 会话中只有一个带可见窗口的 CorelDRAW 2020–2022 实例，优先通过 OLE Running Object Table 附加。缺少对应条目时，核对 COM 服务器注册路径后使用 CorelDRAW 的类工厂；只有返回对象的版本、窗口和所属进程均与目标宿主吻合，才访问活动文档。若宿主恰在查找类工厂时退出，Windows 仍可能启动新实例，边车会拒绝访问该实例的文档。
+
+无命令行参数时，边车在同一 STA 线程逐行处理 UTF-8 JSON-RPC 请求，以换行结束每个响应。stdout 仅用于协议，诊断输出到 stderr。
 
 ```json
 {"jsonrpc":"2.0","id":"inspect-1","method":"inspect_selection","params":{"export_reference_png":true}}

@@ -8,7 +8,7 @@
 
 ## 0. 一句话现状
 
-**Phase 1 双云服务已运行，Windows x64 客户端和 CDR 边车已在 5090 真机构建通过。** 当前关键路径是修复 CorelDRAW 2021 的 COM 附加，再验证选框、生图、CMYK、PowerClip、撤销及 X4。Codex 订阅桥接是另一条未部署的通道。
+**Phase 1 双云服务已运行，Windows x64 客户端和 CDR 边车已在 5090 构建通过。** CorelDRAW 2021 已实测读取选框、本地 CMYK 图置入 PowerClip 和单步撤销。剩余关键项是用店员口令验证客户端隧道、真实生图和 Range 下载，以及通过 X4 终审机验收文件。Codex 订阅桥接是另一条未部署的通道。
 
 ---
 
@@ -52,8 +52,8 @@
 | 海外门店隧道 | ✅ `cdr-shop-xray.service`，VLESS+REALITY，TCP `10443`，独立凭证/用户 | `180ef0a` | `docs/deployments/overseas-tunnel-acceptance.md` |
 | gateway-overseas（海外算力网关） | ✅ 运行，`cdr-shop` 用户，仅绑 `127.0.0.1:8000`，Nano Banana 3 实测出图 + Range 断点续传 | `911bee7`、`73dbc36` | `docs/deployments/overseas-gateway-deploy.md` |
 | 即梦 CLI | ⚠️ 已装 `dreamina-canvas` v1.5.2、扫码授权完成；但 CLI 公开契约**无 CDN 直链字段** → 即梦生图入口 **Phase 1 暂关** | `59c1afd` | `docs/deployments/domestic-cli-install.md` |
-| windows-cdr-bridge（C# .NET 8 边车） | Windows x64 单文件发布通过；同桌面 COM 附加待修复 | `8795f63` | 5090：`D:\cdr-prepress-w12\logs` |
-| desktop-companion（Tauri v2 客户端） | Windows x64 免安装版与 NSIS 构建通过；界面开始验收 | `1e0c11e` + W12 构建修复 | 同上 |
+| windows-cdr-bridge（C# .NET 8 边车） | Windows x64 单文件发布通过；2021 COM 附加、真实选框及本地置入/撤销通过 | `8795f63` + W12 宿主修复 | 5090：`D:\cdr-prepress-w12\logs` |
+| desktop-companion（Tauri v2 客户端） | Windows x64 免安装版与 NSIS 构建通过；窗口、管理员设置和选框读取已验证 | `1e0c11e`、`10c7de0` | 同上 |
 | Codex 订阅桥接调研（W11） | 📐 设计完成（推荐 CLIProxyAPI v8.1.20 + 三账号轮换） | `1e0c11e` | `docs/surveys/codex-sub-image-bridge.md` |
 
 > 即梦入口暂关不阻塞使用：客户端生图改走海外 **Nano Banana 3**（已实测出图）。待即梦 CLI 更新提供直链后，仅改配置即可重开。
@@ -65,10 +65,11 @@
 ### 3.1 【关键路径】Windows 真机验收
 
 - **构建机：** `win5090`（`SHERVES90`，`192.168.5.27`），Windows 11 x64 + CorelDRAW 2021 x64。通过 `windows-remote-connect` 的 `run_win_ps.py` 登录。.NET 8.0.428 SDK 解压到项目目录 `D:\cdr-prepress-w12\tools`，未改全局工具链。用 Git 基线 `6e0f8af` 加 W12 两处修复构建；锁定的 IPC 1.0.0 未改动。
-- **本机试运行：** `D:\cdr-prepress-w12\publish\portable-local-test\cdr-desktop-companion.exe`。保留旁置 `windows-cdr-bridge.exe`、`xray.exe` 和 `resources\JapanColor2011Coated.icc`。构建注入 `CDR_BOOTSTRAP_URL=https://gw.birdiecut.cn`。NSIS 包在 `D:\cdr-prepress-w12\src\desktop-companion\src-tauri\target\x86_64-pc-windows-msvc\release\bundle\nsis`。目前产物未签名，仅供本机验收；随商业产品出售 ICC 文件的许可尚未确认。
-- **已有实测：** `.NET publish`、`npm run check`、Tauri Release/NSIS、6 项无界面 JSON-RPC、Xray stdin 配置解析，以及 C# 与 Rust 用合成图输出嵌入 ICC 的 CMYK TIFF。免安装版在交互桌面打开，验证吸附状态、折叠/展开、管理员密码输错拒绝、输对解锁、关闭后重新锁定。临时测试哈希已移除。Windows 构建日志与哈希见 `D:\cdr-prepress-w12\logs`。
-- **当前缺陷：** 读取选框时，旧边车只查 ROT，在已打开 CorelDRAW 2021 的会话里仍报 `MK_E_UNAVAILABLE`。独立只读探针验证 Corel COM 类工厂能在单实例场景连接同一 PID 并读取活动文档，见 `D:\cdr-prepress-w12\logs\com-probe-single.log`。W12 已续作修复，需复验 2021，并保留自动启动、串接其他实例及修改用户文档的防护。原试用包不能算已通过业务验收。
-- **复验入口：** SSH 命令在会话 0，用户桌面在会话 1；以同一用户、权限和交互桌面运行 CDR 和伴侣，使用独立测试文档。按 [desktop-companion/README.md](desktop-companion/README.md) 与 `SPEC.md` §7 测 `4000 × 500 mm` 选框、店员登录与实际隧道、Range 下载、CMYK 与 PowerClip、单步撤销和 X4 另存打开。要区分已有代理/TUN 与应用新增项：5090 验收前已有 `ProxyEnable=1` 和 `Meta Tunnel`。
+- **本机试运行：** `D:\cdr-prepress-w12\publish\portable-host-attach\cdr-desktop-companion.exe`。保留旁置 `windows-cdr-bridge.exe`、`xray.exe` 和 `resources\JapanColor2011Coated.icc`。构建注入 `CDR_BOOTSTRAP_URL=https://gw.birdiecut.cn`。新版 NSIS 包在 `D:\cdr-prepress-w12\publish\installer-host-attach`，SHA-256 为 `dd8d489b476a6f03f7a735b3a111a1911598d06a09f8df8c728ab818a07f2cb1`，离线解包已核对修复后的边车及旁置资源，未运行安装程序。初版 `portable-local-test` 留作构建证据。当前产物未签名，仅供本机验收；随商业产品出售 ICC 文件的许可尚未确认。
+- **已有实测：** `.NET publish`、`npm run check`、Tauri Release/NSIS、6 项无界面 JSON-RPC、Xray stdin 配置解析，以及 C# 与 Rust 用合成图输出嵌入 ICC 的 CMYK TIFF。免安装版验证了吸附、折叠/展开、本地拒绝格式错误的店员口令、网关拒绝格式正确的假口令，以及管理员密码拒绝、解锁和重新锁定。临时测试哈希已移除。Windows 构建日志与哈希见 `D:\cdr-prepress-w12\logs`。
+- **COM 附加与撤销已复验：** CorelDRAW 2021 缺 ROT（`MK_E_UNAVAILABLE`）时，新边车经同会话单实例、版本及窗口 PID 核验后附加。伴侣 UI 读出 `4,000 × 500 mm · 8:1`。将合成 CMYK TIFF 置入后，PowerClip 内容计数从 `0` 到 `1`；一次 `Ctrl+Z` 回到 `0`，原框和形状 ID 保留。仅使用独立测试文档。证据见 5090 `D:\cdr-prepress-w12\logs\com-inspect-selection.log`、`com-import.log`、`com-verify-undo.log`。CDR 2020/2022 尚未实测。
+- **X4 阻塞：** 5090 的 CorelDRAW 2021「保存绘图」版本列表最低为 `15.0`（X5），没有 `14.0`（X4），COM 指定版本 14 也未产出文件。测试文档已保留为 `D:\cdr-prepress-w12\smoke\CDR-Phase1-W12-v15.cdr`，其 `content/riffData.cdr` 的 RIFF 格式码为 `CDRF`（v15）。需使用能保存 v14 的中间版本或工作流，再由 X4 终审机实际打开检查。
+- **复验入口：** SSH 命令在会话 0，用户桌面在会话 1；由业主在 5090 桌面输入店员口令，再验 VLESS+REALITY、真实 Nano Banana 3 生图、四段 `206` 下载及续传，最后走完整置入/撤销链路。要区分已有代理/TUN 与应用新增项：5090 验收前已有 `ProxyEnable=1` 和 `Meta Tunnel`，本机测试前后均相同。
 
 ### 3.2 【必须门店做】门店网络侧 TCP 10443 复测
 - 已从 5090 所在网络实测连接 `64.186.254.39:10443` 成功，`https://gw.birdiecut.cn/` 返回 HTTP 200。若正式门店使用不同网络，仍须从店内 Windows 执行 `Test-NetConnection 64.186.254.39 -Port 10443` 复测。
@@ -133,11 +134,11 @@
 | 公网入口（HTTPS + 认证 Bootstrap） | ✅ 通过 | `gw.birdiecut.cn`，ICP 不拦截 |
 | 海外 gateway-overseas + Nano Banana 3 出图 + Range | ✅ 通过 | `overseas-gateway-deploy.md` |
 | 即梦生图入口 | ⚠️ Phase 1 暂关 | CLI 1.5.2 无直链字段，待 CLI 更新 |
-| windows-cdr-bridge 真机编译 | 通过 | 5090 已发布，自包含单文件；COM 附加尚未通过 |
-| desktop-companion 真机构建 | 通过 | 5090 免安装版和 NSIS；已验证窗口和管理员设置 |
+| windows-cdr-bridge 真机编译 | 通过 | 5090 已发布；2021 下 COM、置入和单步撤销通过 |
+| desktop-companion 真机构建 | 通过 | 5090 免安装版和 NSIS；已验证窗口、设置和选框读取 |
 | 5090 到 TCP 10443 | 通过 | 正式门店若为不同网络，仍需现场复测 |
 | Codex 订阅桥接 | ⏸ 待做（可选） | 需业主 3 账号凭证 |
-| 真实门店设备端到端验收（选框生图→CMYK→PowerClip→撤销→X4） | ⏸ 待做 | 依赖上述真机项 |
+| 真实门店设备端到端验收（选框生图→CMYK→PowerClip→撤销→X4） | 部分通过 | 待真实店员登录、生图下载与 X4 终审 |
 
 ---
 
@@ -146,5 +147,5 @@
 1. 通读本文档 + [SPEC.md](SPEC.md) §2（铁律）与 §7（验收标准）。
 2. 验证 SSH 接入：`ssh -o BatchMode=yes aliyun-ecs 'echo ok'` 与 `ssh -o BatchMode=yes cdr-overseas 'echo ok'`。
 3. 跑一遍两个网关的测试确认代码健康：`gateway-cn/.venv/bin/python -m pytest tests/ -q`（27）与 `gateway-overseas/.venv/bin/python -m pytest tests/ -q`（14）。
-4. 按 §3.1 复核 CorelDRAW 宿主附加修复并继续 Windows 端到端验收。
+4. 按 §3.1 继续验证真实生图、Range 下载和 X4 终审。
 5. 任何服务器改动前：复测内存、避让存量服务、密钥不进 git、改完跑测试再提交。
