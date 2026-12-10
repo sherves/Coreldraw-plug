@@ -1,0 +1,26 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "main",
+  "description": "Native controls used by the local companion header.",
+  "windows": [
+    "main"
+  ],
+  "permissions": [
+    "core:window:allow-start-dragging",
+    "core:window:allow-close",
+    "allow-get-status",
+    "allow-set-snap",
+    "allow-set-topmost",
+    "allow-set-collapsed",
+    "allow-connect-staff",
+    "allow-disconnect-staff",
+    "allow-inspect-frame",
+    "allow-generate-frame",
+    "allow-prepare-image",
+    "allow-place-image",
+    "allow-discard-image",
+    "allow-unlock-admin",
+    "allow-save-admin",
+    "allow-lock-admin"
+  ]
+}

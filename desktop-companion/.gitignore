@@ -1,0 +1,7 @@
+/node_modules/
+/dist/
+/src-tauri/target/
+/src-tauri/gen/
+/src-tauri/binaries/*.exe
+/src-tauri/resources/*.icc
+/src-tauri/admin.argon2id

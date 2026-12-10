@@ -1,0 +1,42 @@
+[package]
+name = "cdr-desktop-companion"
+version = "0.1.0"
+description = "CorelDRAW prepress desktop companion"
+edition = "2021"
+build = "build.rs"
+
+[build-dependencies]
+tauri-build = "2"
+
+[dependencies]
+aes-gcm = { version = "0.10", features = ["zeroize"] }
+argon2 = { version = "0.5", features = ["zeroize"] }
+async-trait = "0.1"
+base64 = "0.22"
+getrandom = "0.2"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
+lcms2 = { version = "6", features = ["static"] }
+pbkdf2 = "0.12"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "socks"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tauri = "2"
+tempfile = "3"
+tiff = { version = "0.11", default-features = false }
+tokio = { version = "1", features = ["fs", "io-util", "net", "process", "rt-multi-thread", "sync", "time"] }
+zeroize = { version = "1", features = ["derive"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = [
+  "Win32_Foundation",
+  "Win32_Graphics_Dwm",
+  "Win32_Graphics_Gdi",
+  "Win32_NetworkManagement_IpHelper",
+  "Win32_Networking_WinSock",
+  "Win32_Security",
+  "Win32_System_JobObjects",
+  "Win32_System_Threading",
+  "Win32_UI_HiDpi",
+  "Win32_UI_WindowsAndMessaging"
+] }
