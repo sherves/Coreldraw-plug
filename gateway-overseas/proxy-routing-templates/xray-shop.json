@@ -1,0 +1,72 @@
+{
+  "log": {
+    "loglevel": "warning"
+  },
+  "inbounds": [
+    {
+      "tag": "cdr-shop-vless",
+      "listen": "0.0.0.0",
+      "port": 10443,
+      "protocol": "vless",
+      "settings": {
+        "decryption": "none",
+        "clients": [
+          {
+            "id": "${CDR_SHOP_UUID}",
+            "email": "cdr-shop-plugin",
+            "flow": "xtls-rprx-vision"
+          }
+        ]
+      },
+      "streamSettings": {
+        "network": "raw",
+        "security": "reality",
+        "realitySettings": {
+          "target": "${CDR_REALITY_TARGET}",
+          "serverNames": ["${CDR_REALITY_SERVER_NAME}"],
+          "privateKey": "${CDR_REALITY_PRIVATE_KEY}",
+          "shortIds": ["${CDR_REALITY_SHORT_ID}"]
+        }
+      }
+    }
+  ],
+  "outbounds": [
+    {
+      "tag": "blocked",
+      "protocol": "blackhole",
+      "settings": {}
+    },
+    {
+      "tag": "cdr-shop-loopback",
+      "protocol": "freedom",
+      "settings": {
+        "redirect": "127.0.0.1:8000",
+        "finalRules": [
+          {
+            "action": "allow",
+            "network": "tcp",
+            "ip": ["127.0.0.1/32"],
+            "port": "8000"
+          },
+          {
+            "action": "block"
+          }
+        ]
+      }
+    }
+  ],
+  "routing": {
+    "domainStrategy": "AsIs",
+    "rules": [
+      {
+        "type": "field",
+        "inboundTag": ["cdr-shop-vless"],
+        "user": ["cdr-shop-plugin"],
+        "network": "tcp",
+        "ip": ["127.0.0.1/32"],
+        "port": "8000",
+        "outboundTag": "cdr-shop-loopback"
+      }
+    ]
+  }
+}
