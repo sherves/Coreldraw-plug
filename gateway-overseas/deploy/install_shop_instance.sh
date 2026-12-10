@@ -169,8 +169,11 @@ fi
 
 for ((attempt = 0; attempt < 30; attempt++)); do
     main_pid=$(systemctl show --property=MainPID --value "$service")
-    listeners=$(ss -4 -H -ltnp 'sport = :10443')
-    if [[ $main_pid != 0 && $listeners == *'0.0.0.0:10443 '* && $listeners == *"pid=$main_pid,"* ]]; then
+    listeners=$(ss -H -ltnpe 'sport = :10443')
+    # Go can serve IPv4 through a dual-stack wildcard socket that ss -4 omits.
+    if [[ $main_pid != 0 && $listeners != *$'\n'* && $listeners == *"pid=$main_pid,"* ]] &&
+        { [[ $listeners == *' 0.0.0.0:10443 '* ]] ||
+            [[ $listeners == *' *:10443 '* && " $listeners " == *' v6only:0 '* ]]; }; then
         enable_attempted=true
         systemctl enable "$service"
         echo 'Shop service is active and listening on TCP 10443.'
