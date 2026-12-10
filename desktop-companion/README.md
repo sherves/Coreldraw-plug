@@ -15,11 +15,13 @@ Windows 10/11 x64 桌面端。登录后读取 CorelDRAW 选框，按画幅生成
 Tauri 将两个边车安装到主程序旁边，ICC 安装到同目录下的 `resources/`。从本目录运行以下命令。
 
 ```powershell
-$env:CDR_BOOTSTRAP_URL = "https://your-cn-gateway.example"
+$env:CDR_BOOTSTRAP_URL = "https://gw.birdiecut.cn"
 npm install
 npm run check
 npm run tauri build -- --target x86_64-pc-windows-msvc
 ```
+
+生产国内网关公网入口为 `https://gw.birdiecut.cn`（已备案子域名，反代国内机 `127.0.0.1:18000`）。待 `gw.hongtaozhouji.com` 过 ICP 备案后，仅需把此处改为 `https://gw.hongtaozhouji.com` 重新构建，或运行时由管理员在面板临时覆盖，服务器与客户端代码零改动。
 
 开发模式使用 `npm run tauri dev`。保持相同的资源路径和目标架构。编译时的 `CDR_BOOTSTRAP_URL` 只接受 HTTPS 源站地址，可包含端口。订阅路径固定为 `/api/v1/bootstrap`。首次调试也可以由管理员在面板里指定会话地址。
 

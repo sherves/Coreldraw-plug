@@ -65,3 +65,19 @@
 | generate 端点 | 持店员口令调用，CLI 完整执行约 18 秒后无直链，返回干净 `502 {"detail":"Dreamina generation unavailable"}`（非 500 崩溃）。 | 入口暂关行为符合预期。 |
 
 代码修复提交：`59c1afd`（gateway-cn 积分路径 + 即梦入口暂关说明）。
+
+## 域名切换补验（协调者实测，2026-12-10 深夜）
+
+公网入口由待过审的 `gw.hongtaozhouji.com` 切换为已备案的 `gw.birdiecut.cn`（子域名自动被主域名备案+接入覆盖，阿里云 ICP 不拦截）。切换全程仅追加 Caddy 站点块并 `reload`，静态站与既有配置零扰动。
+
+| 项 | 实测 | 结论 |
+| --- | --- | --- |
+| DNS | 业主在阿里云 DNS 控制台添加 `gw` A 记录 → `8.156.88.87`；DoH 复核 `Status=0`、解析一致。 | 解析生效。 |
+| Caddy 变更 | 本地 `printf` 精确生成 `gw.birdiecut.cn` 站点块（与 `gw.hongtaozhouji.com` 同构，反代 `127.0.0.1:18000`），base64 经 SSH 追加；`caddy validate` 通过（`Valid configuration`）后 `systemctl reload caddy`，非 restart。备份留存于 `/etc/caddy/Caddyfile.bak.pre-gwbc`。 | 变更原子、可回滚。 |
+| 存量回归 | `birdiecut.cn` 与 `www.birdiecut.cn` 切换前后均 HTTP/2 200、`server: Caddy`、证书指纹一致。 | 静态站零扰动。 |
+| 证书 | Caddy 经 TLS-ALPN-01 为 `gw.birdiecut.cn` 签发 Let's Encrypt 生产证书（22:45:56 加载）。 | 自动 HTTPS 就绪。 |
+| 公网 HTTPS | `https://gw.birdiecut.cn/` 返回 HTTP/2 200、`server: Caddy`（非 `Beaver`，ICP 未拦截）、body `{"status":"ok"}`。 | 公网入口打通，无 ICP 阻断。 |
+| Bootstrap 认证 | 持店员口令 `Authorization: Bearer …` 返回 200、payload 421 B（<2 KB，AES-256-GCM `AQ` 前缀）；错误口令与无口令均 401。 | 认证与加密订阅下发正常。 |
+| 旧域名 | `gw.hongtaozhouji.com` 站点块保留不动，待 `.com` 过审后客户端改一处配置即切回，服务器零改动。 | 回退路径就绪。 |
+
+客户端网关 URL 未硬编码：desktop-companion 以编译期 `CDR_BOOTSTRAP_URL` 注入默认值，管理员面板可会话级覆盖（见 `desktop-companion/README.md`）。生产构建应注入 `https://gw.birdiecut.cn`。
