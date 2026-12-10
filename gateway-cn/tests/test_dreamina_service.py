@@ -45,6 +45,7 @@ def test_extract_cdn_links_from_escaped_json():
 
 @pytest.mark.parametrize(("output", "remaining"), [
     ('{"data":{"credit":{"creditTotal":125,"used_credit":7}}}', 125),
+    ('{"data":{"availableCredits":"8653"}}', 8653),
     ('{"data":{"balance":0}}', 0),
     ("DEBUG: logged in\n剩余积分：1,250\n", 1250),
     ("Total credits = 55", 55),
@@ -72,6 +73,21 @@ def test_cli_generates_and_queries_credit(tmp_path):
         ]
         assert await service.user_credit() == 125
         Path(service.executable).unlink()
+        assert await service.user_credit() == 125
+
+    asyncio.run(run())
+
+
+def test_credit_args_override(tmp_path):
+    async def run():
+        service = DreaminaService(
+            str(fake_executable(tmp_path)), GENERATE_ARGS, timeout_seconds=3,
+            credit_cache_seconds=60, max_concurrent=1,
+            credit_args=(
+                "--profile", "gateway-cn", "--region", "cn", "--format", "json",
+                "--non-interactive", "auth", "account",
+            ),
+        )
         assert await service.user_credit() == 125
 
     asyncio.run(run())

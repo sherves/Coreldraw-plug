@@ -89,6 +89,7 @@ class GatewayConfig(StaffTokens):
     pbkdf2_iterations: int = Field(default=DEFAULT_ITERATIONS, ge=MIN_ITERATIONS, le=MAX_ITERATIONS)
     dreamina_executable: str = Field(default="dreamina", min_length=1)
     dreamina_generate_args: tuple[str, ...] = DEFAULT_GENERATE_ARGS
+    dreamina_credit_args: tuple[str, ...] | None = None
     dreamina_timeout_seconds: float = Field(default=150, gt=0, le=360)
     dreamina_max_concurrent: int = Field(default=1, ge=1, le=4)
     credit_cache_seconds: int = Field(default=60, ge=0, le=600)
@@ -245,6 +246,7 @@ def create_app(config_path: Path | str | None = None) -> FastAPI:
         timeout_seconds=config.dreamina_timeout_seconds,
         credit_cache_seconds=config.credit_cache_seconds,
         max_concurrent=config.dreamina_max_concurrent,
+        credit_args=config.dreamina_credit_args,
     )
     verifier = PasswordHasher()
     admin_workers = anyio.CapacityLimiter(1)

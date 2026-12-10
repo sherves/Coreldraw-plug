@@ -18,7 +18,8 @@ _URL = re.compile(r"""(?<![\w/])https://[^\s<>"'\\`]+""", re.IGNORECASE)
 _CDN_DOMAINS = ("byteimg.com",)
 _CREDIT_KEYS = (
     "total_credit", "credit_total", "remaining_credit", "credit_remain",
-    "credit_balance", "available_credit", "remaining", "balance", "credits", "credit",
+    "credit_balance", "available_credit", "available_credits", "remaining",
+    "balance", "credits", "credit",
 )
 _CREDIT_LINE = re.compile(
     r"""(?im)(?:^\s*|["'])(?:total[ _]?credits?|credit[ _]?(?:total|remain|balance)|"""
@@ -183,9 +184,11 @@ class DreaminaService:
         timeout_seconds: float,
         credit_cache_seconds: int,
         max_concurrent: int,
+        credit_args: tuple[str, ...] | None = None,
     ) -> None:
         self.executable = executable
         self.generate_args = generate_args
+        self.credit_args = credit_args
         self.timeout_seconds = timeout_seconds
         self.credit_cache_seconds = credit_cache_seconds
         self.slots = asyncio.Semaphore(max_concurrent)
@@ -253,7 +256,8 @@ class DreaminaService:
                 credit, expires = self.cached_credit
                 if time.monotonic() < expires:
                     return credit
-            stdout, stderr = await self._run("user_credit")
+            args = self.credit_args if self.credit_args else ("user_credit",)
+            stdout, stderr = await self._run(*args)
             try:
                 credit = parse_credit(stdout)
             except DreaminaError:
