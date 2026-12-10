@@ -1,0 +1,86 @@
+{
+  "$comment": "CDR 宿主边车 IPC 协议契约（协调者锁定，W8 windows-cdr-bridge 与 W9 desktop-companion 均只读遵循）。依据 SPEC.md §6.1。",
+  "protocol": "cdr-host-bridge-ipc",
+  "schema_version": "1.0.0",
+  "transport": {
+    "primary": "newline-delimited JSON-RPC 2.0 over the sidecar process stdin/stdout",
+    "alternative": "Windows Named Pipe carrying identical JSON-RPC 2.0 payloads",
+    "framing": "one JSON object per line, UTF-8, no BOM; the sidecar never writes to stderr as a data channel (stderr is diagnostics only)"
+  },
+  "units": {
+    "convention": "cdrMillimeter",
+    "rule": "All physical dimensions and coordinates crossing this boundary are expressed in millimeters. The bridge normalizes CDR internal units (inch / pixel / point) to mm at the boundary so mixed template units cannot cause misplacement."
+  },
+  "envelope": {
+    "request": { "jsonrpc": "2.0", "id": "<string, client-correlated>", "method": "<string>", "params": "<object>" },
+    "success": { "jsonrpc": "2.0", "id": "<string, echoed>", "result": "<object>" },
+    "error": {
+      "jsonrpc": "2.0",
+      "id": "<string, echoed>",
+      "error": { "code": "<integer, see error_codes>", "message": "<string, human readable>", "data": "<optional object, machine detail>" }
+    }
+  },
+  "error_codes": {
+    "no_selection": -32001,
+    "cdr_not_running": -32002,
+    "unsupported_object_type": -32003,
+    "icc_conversion_failed": -32004,
+    "undo_transaction_failed": -32005,
+    "sidecar_timeout": -32006
+  },
+  "undo_transaction_rule": {
+    "rule": "Every method that writes to the CDR document MUST wrap all mutations in ActiveDocument.BeginCommandGroup(\"AI 印前生成\") ... EndCommandGroup() so a single Ctrl+Z reverts the whole operation. Results that mutate the document return undoGroupId so the UI can label the undo entry.",
+    "read_only_methods": ["inspect_selection"]
+  },
+  "methods": {
+    "inspect_selection": {
+      "comment": "Read-only. Returns the current selection's physical geometry and type, the closest model-supported aspect ratio, and optionally exports the selection to a temporary PNG for reference/decomposition.",
+      "params": { "export_reference_png": "<boolean, default false>" },
+      "result": {
+        "centerX_mm": "<number>",
+        "centerY_mm": "<number>",
+        "width_mm": "<number>",
+        "height_mm": "<number>",
+        "objectType": "<string: rect_frame | curve_container | bitmap | group | mixed>",
+        "closestAspectRatio": "<string: one of 1:1, 4:3, 3:4, 16:9, 9:16, 3:2, 2:3, 21:9, 1:4, 4:1, 1:8, 8:1>",
+        "referencePngPath": "<string | null, absolute temp path when export_reference_png=true>"
+      }
+    },
+    "import_and_powerclip": {
+      "comment": "Phase 1 core. Imports a local pre-converted CMYK image, scales it proportionally to fit/center inside the designer-selected frame, and places it via AddToPowerClip(containerShape, cdrTrue).",
+      "params": {
+        "imagePath": "<string, absolute path to a local CMYK bitmap>",
+        "targetFrameId": "<string | null, CDR shape id of the target frame; null = current selection>"
+      },
+      "result": { "placed": "<boolean>", "powerClipId": "<string>", "undoGroupId": "<string>" }
+    },
+    "import_transparent_with_cutline": {
+      "comment": "Phase 2. Imports a transparent-background RGBA asset together with a locally computed closed cubic-Bezier cutline point set; the cutline is drawn hairline-thin with a spot-color cutline标记, and the subject+cutline are grouped.",
+      "params": {
+        "imagePath": "<string>",
+        "cutlinePoints_mm": "<array of {x_mm, y_mm} closed Bezier control points>",
+        "bleed_mm": "<number, outward bleed applied before vectorization>"
+      },
+      "result": { "groupId": "<string>", "cutlineNodeCount": "<integer, target 30..150>", "undoGroupId": "<string>" }
+    },
+    "replace_bitmap_inplace": {
+      "comment": "Phase 2. Reads the exact matrix transform (position, width, height, rotation, layer order, PowerClip membership) of an old blurry bitmap, imports a 4K/8K CMYK replacement, swaps it seamlessly in place, and removes the old bitmap.",
+      "params": { "oldBitmapId": "<string>", "newImagePath": "<string>" },
+      "result": { "replaced": "<boolean>", "undoGroupId": "<string>" }
+    },
+    "assemble_editable_poster": {
+      "comment": "Phase 3. Single undo transaction that stacks: bottom de-drift-blended clean CMYK background, N independent draggable transparent foreground layers, and top native ArtisticText created at OCR text-box coordinates with sampled font sizes (dark text forced to CreateCMYKColor(0,0,0,100)).",
+      "params": {
+        "backgroundImagePath": "<string>",
+        "foregroundLayers": "<array of {imagePath, zIndex}>",
+        "texts": "<array of {content, centerX_mm, centerY_mm, fontHeight_mm, isDarkText, fillColorCMYK?}>"
+      },
+      "result": { "undoGroupId": "<string>", "layerCount": "<integer>", "textCount": "<integer>" }
+    }
+  },
+  "phase1_scope": {
+    "implemented_in_phase1": ["inspect_selection", "import_and_powerclip"],
+    "stubbed_behind_trait": ["import_transparent_with_cutline", "replace_bitmap_inplace", "assemble_editable_poster"],
+    "note": "The Tauri host_bridge_trait.rs and the C# sidecar both expose the full method surface; Phase 1 fully implements the two methods above and returns a typed 'not-implemented-in-phase1' error (code -32003 family) for the rest so the UI can gray them out."
+  }
+}
