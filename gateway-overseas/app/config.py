@@ -29,7 +29,7 @@ class Settings(BaseSettings):
     gemini_mode: Literal["api_key", "vertex"] = "api_key"
     gemini_api_key: SecretStr | None = None
     gemini_image_model: str = Field(
-        "gemini-3.1-flash-image-preview", pattern=r"^[a-zA-Z0-9_-]+(?:\.[a-zA-Z0-9_-]+)*$"
+        "gemini-nano-banana-3", pattern=r"^[a-zA-Z0-9_-]+(?:\.[a-zA-Z0-9_-]+)*$"
     )
     vertex_project: str | None = Field(None, pattern=r"^[a-zA-Z0-9_-]+$")
     vertex_access_token: SecretStr | None = None
