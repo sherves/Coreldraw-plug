@@ -1,6 +1,6 @@
 # CDR 印前 AI 伴侣 · 交接文档（当前状态与接手指南）
 
-> **接手日期：** 2026-12-10 深夜。本文档是给接手模型/业主的**完整交接**，读完即可无缝继续，无需依赖任何历史对话。
+> **最近更新：** 2026-12-11。本文档汇总当前状态与接手步骤。
 > **产品需求与六大铁律**见 [SPEC.md](SPEC.md)；**各模块部署实测证据**见 `docs/deployments/`；**调研报告**见 `docs/surveys/`。
 > **铁律：明文密钥/口令严禁写入将进 git 的文件**，只存服务器受保护配置或以结构化总结转交业主。本文档同样遵守——只写密钥的**存放位置**，不写密钥值。
 
@@ -8,7 +8,7 @@
 
 ## 0. 一句话现状
 
-**Phase 1 服务端已全部部署并运行**（国内网关、海外隧道、海外算力网关均实测通过，公网入口已打通）；**客户端代码已全部完成**（desktop-companion + windows-cdr-bridge），**只差 Windows 真机构建验收**。剩余两件事：① Windows 真机构建（关键路径）；② Codex 订阅桥接（可选补充，等业主提供 3 账号凭证）。
+**Phase 1 双云服务已运行，Windows x64 客户端和 CDR 边车已在 5090 真机构建通过。** 当前关键路径是修复 CorelDRAW 2021 的 COM 附加，再验证选框、生图、CMYK、PowerClip、撤销及 X4。Codex 订阅桥接是另一条未部署的通道。
 
 ---
 
@@ -16,7 +16,7 @@
 
 ### 1.1 代码仓库
 - **位置：** `/Users/sherves/Documents/Coreldraw-plug`（这台 Mac；接手方同样在这台 Mac 的同一 OpenCode 里继续，接入信息全部现成，无需拷贝或推送）。
-- **仅本地 git 仓库，无远程**（`git remote -v` 为空）。分支 `main`，工作区干净，最新提交 `750a6b6`。
+- **仅本地 git 仓库，无远程**（`git remote -v` 为空）。分支 `main`，最新提交以 `git log -1` 为准。
 - 仓库含全部代码与文档，但**不含任何明文密钥**（密钥在服务器与 Mac 受保护文件里，见 1.3）。
 
 ### 1.2 两台服务器的 SSH 接入
@@ -52,8 +52,8 @@
 | 海外门店隧道 | ✅ `cdr-shop-xray.service`，VLESS+REALITY，TCP `10443`，独立凭证/用户 | `180ef0a` | `docs/deployments/overseas-tunnel-acceptance.md` |
 | gateway-overseas（海外算力网关） | ✅ 运行，`cdr-shop` 用户，仅绑 `127.0.0.1:8000`，Nano Banana 3 实测出图 + Range 断点续传 | `911bee7`、`73dbc36` | `docs/deployments/overseas-gateway-deploy.md` |
 | 即梦 CLI | ⚠️ 已装 `dreamina-canvas` v1.5.2、扫码授权完成；但 CLI 公开契约**无 CDN 直链字段** → 即梦生图入口 **Phase 1 暂关** | `59c1afd` | `docs/deployments/domestic-cli-install.md` |
-| windows-cdr-bridge（W9，C# .NET 8 边车） | ✅ 代码完成，**待 Windows 真机编译** | `8795f63` | — |
-| desktop-companion（W10，Tauri v2 客户端） | ✅ 代码完成，**待 Windows 真机构建** | `1e0c11e` | — |
+| windows-cdr-bridge（C# .NET 8 边车） | Windows x64 单文件发布通过；同桌面 COM 附加待修复 | `8795f63` | 5090：`D:\cdr-prepress-w12\logs` |
+| desktop-companion（Tauri v2 客户端） | Windows x64 免安装版与 NSIS 构建通过；界面开始验收 | `1e0c11e` + W12 构建修复 | 同上 |
 | Codex 订阅桥接调研（W11） | 📐 设计完成（推荐 CLIProxyAPI v8.1.20 + 三账号轮换） | `1e0c11e` | `docs/surveys/codex-sub-image-bridge.md` |
 
 > 即梦入口暂关不阻塞使用：客户端生图改走海外 **Nano Banana 3**（已实测出图）。待即梦 CLI 更新提供直链后，仅改配置即可重开。
@@ -62,14 +62,16 @@
 
 ## 3. 待办任务（按优先级）
 
-### 3.1 【关键路径】Windows 真机构建验收
-- `desktop-companion`（Rust/Tauri）与 `windows-cdr-bridge`（C# .NET 8）**必须**在 Windows + CorelDRAW 2020–2022 真机上编译运行。本 Mac 无 Rust/.NET/Node 工具链，只做了静态验证。
-- 构建前置：按 `desktop-companion/README.md` 放入三件部署资产（Windows x64 的 `xray` exe、`windows-cdr-bridge` exe、`JapanColor2011Coated.icc`），并设 `$env:CDR_BOOTSTRAP_URL="https://gw.birdiecut.cn"`。
-- 真机验收项（详见 `desktop-companion/README.md` 与 SPEC.md §7）：窗口吸附、SOCKS5 随机端口/随机一次性账密、4 线程 Range 下载、系统代理未入侵、PowerClip 置入、一次 `Ctrl+Z` 干净撤销、另存 CDR X4 在终审机原样呈现。
-- 备注：业主的 ssh config 里有 `win5090`（192.168.5.27）与 `hongtao-win`（100.83.30.23）两个 Windows 别名，**或许**可远程接入构建；但需确认其上有所述工具链且允许编译。
+### 3.1 【关键路径】Windows 真机验收
+
+- **构建机：** `win5090`（`SHERVES90`，`192.168.5.27`），Windows 11 x64 + CorelDRAW 2021 x64。通过 `windows-remote-connect` 的 `run_win_ps.py` 登录。.NET 8.0.428 SDK 解压到项目目录 `D:\cdr-prepress-w12\tools`，未改全局工具链。用 Git 基线 `6e0f8af` 加 W12 两处修复构建；锁定的 IPC 1.0.0 未改动。
+- **本机试运行：** `D:\cdr-prepress-w12\publish\portable-local-test\cdr-desktop-companion.exe`。保留旁置 `windows-cdr-bridge.exe`、`xray.exe` 和 `resources\JapanColor2011Coated.icc`。构建注入 `CDR_BOOTSTRAP_URL=https://gw.birdiecut.cn`。NSIS 包在 `D:\cdr-prepress-w12\src\desktop-companion\src-tauri\target\x86_64-pc-windows-msvc\release\bundle\nsis`。目前产物未签名，仅供本机验收；随商业产品出售 ICC 文件的许可尚未确认。
+- **已有实测：** `.NET publish`、`npm run check`、Tauri Release/NSIS、6 项无界面 JSON-RPC、Xray stdin 配置解析，以及 C# 与 Rust 用合成图输出嵌入 ICC 的 CMYK TIFF。免安装版在交互桌面打开，验证吸附状态、折叠/展开、管理员密码输错拒绝、输对解锁、关闭后重新锁定。临时测试哈希已移除。Windows 构建日志与哈希见 `D:\cdr-prepress-w12\logs`。
+- **当前缺陷：** 读取选框时，旧边车只查 ROT，在已打开 CorelDRAW 2021 的会话里仍报 `MK_E_UNAVAILABLE`。独立只读探针验证 Corel COM 类工厂能在单实例场景连接同一 PID 并读取活动文档，见 `D:\cdr-prepress-w12\logs\com-probe-single.log`。W12 已续作修复，需复验 2021，并保留自动启动、串接其他实例及修改用户文档的防护。原试用包不能算已通过业务验收。
+- **复验入口：** SSH 命令在会话 0，用户桌面在会话 1；以同一用户、权限和交互桌面运行 CDR 和伴侣，使用独立测试文档。按 [desktop-companion/README.md](desktop-companion/README.md) 与 `SPEC.md` §7 测 `4000 × 500 mm` 选框、店员登录与实际隧道、Range 下载、CMYK 与 PowerClip、单步撤销和 X4 另存打开。要区分已有代理/TUN 与应用新增项：5090 验收前已有 `ProxyEnable=1` 和 `Meta Tunnel`。
 
 ### 3.2 【必须门店做】门店网络侧 TCP 10443 复测
-- 服务器回环验收不覆盖门店网络。须从**店内 Windows** 执行 `Test-NetConnection 64.186.254.39 -Port 10443`，确认 `TcpTestSucceeded`。
+- 已从 5090 所在网络实测连接 `64.186.254.39:10443` 成功，`https://gw.birdiecut.cn/` 返回 HTTP 200。若正式门店使用不同网络，仍须从店内 Windows 执行 `Test-NetConnection 64.186.254.39 -Port 10443` 复测。
 - 再用门店客户端持店员口令拉取订阅、建立 VLESS+REALITY 隧道、经回环 SOCKS 访问海外网关 `http://127.0.0.1:8000/healthz`；复测其他地址/端口/UDP/错误凭证均被拒。
 
 ### 3.3 【可选补充】Codex 订阅桥接部署
@@ -131,9 +133,9 @@
 | 公网入口（HTTPS + 认证 Bootstrap） | ✅ 通过 | `gw.birdiecut.cn`，ICP 不拦截 |
 | 海外 gateway-overseas + Nano Banana 3 出图 + Range | ✅ 通过 | `overseas-gateway-deploy.md` |
 | 即梦生图入口 | ⚠️ Phase 1 暂关 | CLI 1.5.2 无直链字段，待 CLI 更新 |
-| windows-cdr-bridge 真机编译 | ⏸ 待做 | 需 Windows + CDR |
-| desktop-companion 真机构建 | ⏸ 待做 | 需 Windows + CDR |
-| 门店网络 TCP 10443 复测 | ⏸ 待做 | 需店内 Windows |
+| windows-cdr-bridge 真机编译 | 通过 | 5090 已发布，自包含单文件；COM 附加尚未通过 |
+| desktop-companion 真机构建 | 通过 | 5090 免安装版和 NSIS；已验证窗口和管理员设置 |
+| 5090 到 TCP 10443 | 通过 | 正式门店若为不同网络，仍需现场复测 |
 | Codex 订阅桥接 | ⏸ 待做（可选） | 需业主 3 账号凭证 |
 | 真实门店设备端到端验收（选框生图→CMYK→PowerClip→撤销→X4） | ⏸ 待做 | 依赖上述真机项 |
 
@@ -144,5 +146,5 @@
 1. 通读本文档 + [SPEC.md](SPEC.md) §2（铁律）与 §7（验收标准）。
 2. 验证 SSH 接入：`ssh -o BatchMode=yes aliyun-ecs 'echo ok'` 与 `ssh -o BatchMode=yes cdr-overseas 'echo ok'`。
 3. 跑一遍两个网关的测试确认代码健康：`gateway-cn/.venv/bin/python -m pytest tests/ -q`（27）与 `gateway-overseas/.venv/bin/python -m pytest tests/ -q`（14）。
-4. 与业主确认下一步推进哪条：**3.1 Windows 真机构建**（关键路径）还是 **3.3 Codex 桥接**（需先收 3 账号凭证）。
+4. 按 §3.1 复核 CorelDRAW 宿主附加修复并继续 Windows 端到端验收。
 5. 任何服务器改动前：复测内存、避让存量服务、密钥不进 git、改完跑测试再提交。

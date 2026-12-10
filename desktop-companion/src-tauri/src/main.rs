@@ -122,10 +122,11 @@ async fn connect_staff(state: State<'_, AppState>, token: String) -> AppResult<(
 }
 
 #[tauri::command]
-async fn disconnect_staff(state: State<'_, AppState>) {
+async fn disconnect_staff(state: State<'_, AppState>) -> AppResult<()> {
     let mut workflow = state.workflow.lock().await;
     workflow.sign_out();
     state.status.send_replace(workflow.snapshot());
+    Ok(())
 }
 
 #[tauri::command]
@@ -161,10 +162,11 @@ async fn place_image(state: State<'_, AppState>) -> AppResult<PowerclipResult> {
 }
 
 #[tauri::command]
-async fn discard_image(state: State<'_, AppState>) {
+async fn discard_image(state: State<'_, AppState>) -> AppResult<()> {
     let mut workflow = state.workflow.lock().await;
     workflow.discard();
     state.status.send_replace(workflow.snapshot());
+    Ok(())
 }
 
 #[tauri::command]
@@ -192,8 +194,9 @@ async fn save_admin(state: State<'_, AppState>, grant: String, overrides: Overri
 }
 
 #[tauri::command]
-async fn lock_admin(state: State<'_, AppState>, grant: String) {
+async fn lock_admin(state: State<'_, AppState>, grant: String) -> AppResult<()> {
     state.admin.lock().await.revoke(&grant);
+    Ok(())
 }
 
 fn main() {
