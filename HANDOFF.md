@@ -8,7 +8,7 @@
 
 ## 0. 一句话现状
 
-**Phase 1 双云服务已运行，Windows x64 客户端和 CDR 边车已在 5090 构建通过。** CorelDRAW 2021 已实测读取选框、本地 CMYK 图置入 PowerClip 和单步撤销。剩余关键项是用店员口令验证客户端隧道、真实生图和 Range 下载，以及通过 X4 终审机验收文件。Codex 订阅桥接是另一条未部署的通道。
+**Phase 1 主流程已在 5090 的 CorelDRAW 2021 真机跑通。** 店员登录、生产隧道、`8:1` 真实生图、四段 Range、本地 CMYK、PowerClip 和一次撤销均通过。X4 文件兼容性和断网后的续传仍待实测。Codex 订阅桥接是另一条未部署的通道。
 
 ---
 
@@ -52,8 +52,8 @@
 | 海外门店隧道 | ✅ `cdr-shop-xray.service`，VLESS+REALITY，TCP `10443`，独立凭证/用户 | `180ef0a` | `docs/deployments/overseas-tunnel-acceptance.md` |
 | gateway-overseas（海外算力网关） | ✅ 运行，`cdr-shop` 用户，仅绑 `127.0.0.1:8000`，Nano Banana 3 实测出图 + Range 断点续传 | `911bee7`、`73dbc36` | `docs/deployments/overseas-gateway-deploy.md` |
 | 即梦 CLI | ⚠️ 已装 `dreamina-canvas` v1.5.2、扫码授权完成；但 CLI 公开契约**无 CDN 直链字段** → 即梦生图入口 **Phase 1 暂关** | `59c1afd` | `docs/deployments/domestic-cli-install.md` |
-| windows-cdr-bridge（C# .NET 8 边车） | Windows x64 单文件发布通过；2021 COM 附加、真实选框及本地置入/撤销通过 | `8795f63` + W12 宿主修复 | 5090：`D:\cdr-prepress-w12\logs` |
-| desktop-companion（Tauri v2 客户端） | Windows x64 免安装版与 NSIS 构建通过；窗口、管理员设置和选框读取已验证 | `1e0c11e`、`10c7de0` | 同上 |
+| windows-cdr-bridge（C# .NET 8 边车） | Windows x64 单文件发布通过；2021 COM 附加、真实选框、CMYK 置入及撤销通过 | `8795f63`、`43638d9` | 5090：`D:\cdr-prepress-w12\logs` |
+| desktop-companion（Tauri v2 客户端） | Windows x64 免安装版与 NSIS 构建通过；生产隧道、生图、下载、转 CMYK 与置入通过 | `1e0c11e`、`10c7de0` | 同上及海外机 `cdr-gateway.service` 日志 |
 | Codex 订阅桥接调研（W11） | 📐 设计完成（推荐 CLIProxyAPI v8.1.20 + 三账号轮换） | `1e0c11e` | `docs/surveys/codex-sub-image-bridge.md` |
 
 > 即梦入口暂关不阻塞使用：客户端生图改走海外 **Nano Banana 3**（已实测出图）。待即梦 CLI 更新提供直链后，仅改配置即可重开。
@@ -68,8 +68,9 @@
 - **本机试运行：** `D:\cdr-prepress-w12\publish\portable-host-attach\cdr-desktop-companion.exe`。保留旁置 `windows-cdr-bridge.exe`、`xray.exe` 和 `resources\JapanColor2011Coated.icc`。构建注入 `CDR_BOOTSTRAP_URL=https://gw.birdiecut.cn`。新版 NSIS 包在 `D:\cdr-prepress-w12\publish\installer-host-attach`，SHA-256 为 `dd8d489b476a6f03f7a735b3a111a1911598d06a09f8df8c728ab818a07f2cb1`，离线解包已核对修复后的边车及旁置资源，未运行安装程序。初版 `portable-local-test` 留作构建证据。当前产物未签名，仅供本机验收；随商业产品出售 ICC 文件的许可尚未确认。
 - **已有实测：** `.NET publish`、`npm run check`、Tauri Release/NSIS、6 项无界面 JSON-RPC、Xray stdin 配置解析，以及 C# 与 Rust 用合成图输出嵌入 ICC 的 CMYK TIFF。免安装版验证了吸附、折叠/展开、本地拒绝格式错误的店员口令、网关拒绝格式正确的假口令，以及管理员密码拒绝、解锁和重新锁定。临时测试哈希已移除。Windows 构建日志与哈希见 `D:\cdr-prepress-w12\logs`。
 - **COM 附加与撤销已复验：** CorelDRAW 2021 缺 ROT（`MK_E_UNAVAILABLE`）时，新边车经同会话单实例、版本及窗口 PID 核验后附加。伴侣 UI 读出 `4,000 × 500 mm · 8:1`。将合成 CMYK TIFF 置入后，PowerClip 内容计数从 `0` 到 `1`；一次 `Ctrl+Z` 回到 `0`，原框和形状 ID 保留。仅使用独立测试文档。证据见 5090 `D:\cdr-prepress-w12\logs\com-inspect-selection.log`、`com-import.log`、`com-verify-undo.log`。CDR 2020/2022 尚未实测。
+- **生产全链路已实测：** 业主在 5090 客户端登录后显示「隧道已连接」。Xray 仅监听 `127.0.0.1`，无认证 SOCKS5 握手返回 `05 FF`。用独立 `4000 × 500 mm` 门头框生成红金餐饮底纹，海外网关生图 `200`，同一图像四段下载均 `206`。四段合计 `560157` B，Windows 转出 `5944546` B 的 CMYK TIFF。点击「确认置入选框」后实际 PowerClip 含一张 CMYK 位图，一次 `Ctrl+Z` 后内容清空、原框 ID 保留。置入后本轮临时图像目录已清理。Windows 证据见 `com-prepare-live.log`、`com-inspect-live.log`、`com-verify-live-undo.log`。断网恢复、有效账密重启轮换和 8K 长传输未覆盖。
 - **X4 阻塞：** 5090 的 CorelDRAW 2021「保存绘图」版本列表最低为 `15.0`（X5），没有 `14.0`（X4），COM 指定版本 14 也未产出文件。测试文档已保留为 `D:\cdr-prepress-w12\smoke\CDR-Phase1-W12-v15.cdr`，其 `content/riffData.cdr` 的 RIFF 格式码为 `CDRF`（v15）。需使用能保存 v14 的中间版本或工作流，再由 X4 终审机实际打开检查。
-- **复验入口：** SSH 命令在会话 0，用户桌面在会话 1；由业主在 5090 桌面输入店员口令，再验 VLESS+REALITY、真实 Nano Banana 3 生图、四段 `206` 下载及续传，最后走完整置入/撤销链路。要区分已有代理/TUN 与应用新增项：5090 验收前已有 `ProxyEnable=1` 和 `Meta Tunnel`，本机测试前后均相同。
+- **复验入口：** SSH 命令在会话 0，用户桌面在会话 1。使用同一用户和权限的交互桌面，以独立测试文档操作。5090 验收前已有 `ProxyEnable=1` 和 `Meta Tunnel`，本机测试前后均相同。
 
 ### 3.2 【必须门店做】门店网络侧 TCP 10443 复测
 - 已从 5090 所在网络实测连接 `64.186.254.39:10443` 成功，`https://gw.birdiecut.cn/` 返回 HTTP 200。若正式门店使用不同网络，仍须从店内 Windows 执行 `Test-NetConnection 64.186.254.39 -Port 10443` 复测。
@@ -138,7 +139,8 @@
 | desktop-companion 真机构建 | 通过 | 5090 免安装版和 NSIS；已验证窗口、设置和选框读取 |
 | 5090 到 TCP 10443 | 通过 | 正式门店若为不同网络，仍需现场复测 |
 | Codex 订阅桥接 | ⏸ 待做（可选） | 需业主 3 账号凭证 |
-| 真实门店设备端到端验收（选框生图→CMYK→PowerClip→撤销→X4） | 部分通过 | 待真实店员登录、生图下载与 X4 终审 |
+| 5090 端到端验收（选框生图→CMYK→PowerClip→撤销） | 通过 | Nano Banana 3 生产请求及四段 `206` 下载 |
+| X4 终审与断网续传 | 待实测 | 需要 v14 保存路径、X4 终审机及可控闪断环境 |
 
 ---
 
@@ -147,5 +149,5 @@
 1. 通读本文档 + [SPEC.md](SPEC.md) §2（铁律）与 §7（验收标准）。
 2. 验证 SSH 接入：`ssh -o BatchMode=yes aliyun-ecs 'echo ok'` 与 `ssh -o BatchMode=yes cdr-overseas 'echo ok'`。
 3. 跑一遍两个网关的测试确认代码健康：`gateway-cn/.venv/bin/python -m pytest tests/ -q`（27）与 `gateway-overseas/.venv/bin/python -m pytest tests/ -q`（14）。
-4. 按 §3.1 继续验证真实生图、Range 下载和 X4 终审。
+4. 按 §3.1 继续验收 X4 保存/打开和断网续传，另行确认门店网络与机型覆盖范围。
 5. 任何服务器改动前：复测内存、避让存量服务、密钥不进 git、改完跑测试再提交。
