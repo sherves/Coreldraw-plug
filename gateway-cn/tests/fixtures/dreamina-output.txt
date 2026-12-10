@@ -1,0 +1,7 @@
+dreamina INFO: submit finished
+{"results":{"images":[{"url":"https://p3-dreamina.byteimg.com/example/a.webp?sig=A%2FB&x=1"},{"url":"https://p3-dreamina.byteimg.com.example.invalid/forged.png"},{"url":"https://user@p3-dreamina.byteimg.com/forged.png"}]}}
+Output image URL=(https://p9-dreamina.byteimg.com/path/b.image?sign=SIGNED&amp;expires=100).
+Repeated: https://p3-dreamina.byteimg.com/example/a.webp?sig=A%2FB&x=1
+Skip: http://p9-dreamina.byteimg.com/plain.png
+Skip: https://elsewhere.example.invalid/path/https://p9-dreamina.byteimg.com/embedded.png
+Skip: https://p9-dreamina.byteimg.com:444/wrong-port.png
