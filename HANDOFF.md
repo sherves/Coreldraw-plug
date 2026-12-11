@@ -8,7 +8,7 @@
 
 ## 0. 一句话现状
 
-**Phase 1 主流程已在 5090 的 CorelDRAW 2021 真机跑通。** 店员登录、生产隧道、`8:1` 真实生图、四段 Range、本地 CMYK、PowerClip 和一次撤销均通过。受控 TCP 断流续传也已通过；X4 文件兼容性及生产线路实地闪断仍待实测。Codex 订阅桥接是另一条未部署的通道。
+**Phase 1 主流程已在 5090 的 CorelDRAW 2021 真机跑通。** 店员登录、生产隧道、`8:1` 真实生图、四段 Range、本地 CMYK、PowerClip 和一次撤销均通过，受控 TCP 断流续传也已通过。同机 X4 已验证原生 v14 样稿保存及重开；2021 整份文档转 v14 及生产线路实地闪断仍待验收。Codex 订阅桥接是另一条未部署的通道。
 
 ---
 
@@ -70,8 +70,8 @@
 - **COM 附加与撤销已复验：** CorelDRAW 2021 缺 ROT（`MK_E_UNAVAILABLE`）时，新边车经同会话单实例、版本及窗口 PID 核验后附加。伴侣 UI 读出 `4,000 × 500 mm · 8:1`。将合成 CMYK TIFF 置入后，PowerClip 内容计数从 `0` 到 `1`；一次 `Ctrl+Z` 回到 `0`，原框和形状 ID 保留。仅使用独立测试文档。证据见 5090 `D:\cdr-prepress-w12\logs\com-inspect-selection.log`、`com-import.log`、`com-verify-undo.log`。CDR 2020/2022 尚未实测。
 - **生产全链路已实测：** 业主在 5090 客户端登录后显示「隧道已连接」。Xray 仅监听 `127.0.0.1`，无认证 SOCKS5 握手返回 `05 FF`。用独立 `4000 × 500 mm` 门头框生成红金餐饮底纹，海外网关生图 `200`，同一图像四段下载均 `206`。四段合计 `560157` B，Windows 转出 `5944546` B 的 CMYK TIFF。点击「确认置入选框」后实际 PowerClip 含一张 CMYK 位图，一次 `Ctrl+Z` 后内容清空、原框 ID 保留。置入后本轮临时图像目录已清理。Windows 证据见 `com-prepare-live.log`、`com-inspect-live.log`、`com-verify-live-undo.log`。有效账密重启轮换和 8K 长传输未覆盖。
 - **受控断流续传通过：** 5090 用仓库原版 `range_downloader.rs` 编译驱动，经独立 Xray 26.6.22 回环 SOCKS5 下载 `67,108,901` B 测试数据。第 2 段已写入 `3,145,851` B 后关闭该 TCP 连接，客户端约 2 秒后从字节 `19,923,076` 继续，其余三段均只请求一次；合并文件与源的 SHA-256 一致。复用已有分段、拒绝错误 `Content-Range` 均通过。证据见 `D:\cdr-prepress-w12\smoke\range-resume\summary.json`、`http-events.ndjson`；测试监听和临时数据已清理。此次覆盖断流恢复逻辑，生产线路与真实 8K 未受影响，也未作为本次结果。
-- **X4 阻塞：** 5090 可用的 CorelDRAW 2021「保存绘图」版本最低为 `15.0`（X5）；指定 `14.0`（X4）未产出文件。`D:\cdr-prepress-w12\smoke\CDR-Phase1-W12-v15.cdr` 的 RIFF 格式码为 `CDRF`，用 2021 重新打开副本后，仍是一个 `4000 × 500 mm` 矩形 PowerClip，含一张 CMYK 位图。证据见 `D:\cdr-prepress-w12\logs\x4-compat-gui-open.log`。接下来用支持写入 v14 的 CorelDRAW（例如已有的 X5）打开 v15 样稿并另存副本，再在 X4 终审机实开，核对尺寸、颜色、图像外观与进入/编辑原生 PowerClip。 [Corel 另存旧版本说明](https://product.corel.com/help/CorelDRAW/540111148/CorelDRAW-en/CorelDRAW-Save-drawings.html)
-- **5090 X4 试装已停止：** 百度网盘下载的第三方 X4 SP2 包带有注册机和修改过的 DLL，`CRLFRMWK.dll` 与英文 `CRLUTLINTL.dll` 签名校验失败。此前试启动只到语言选择，且导入的注册表改写了共享关联。已停止试装进程、移走试装文件和快捷方式、清理临时计划任务，并将 `.cdr` 及无版本号的 `CorelDRAW.Application` 关联恢复到 2021；2021 在交互桌面实开通过，`PSI_SVC_2` 保持自动运行。试装注册表未整体回退；证据与关联备份见 `D:\cdr-prepress-w12\logs\x4-attempt-20261211-221800`。换用原版 X4 安装介质，或使用已有的 X4 终审机。
+- **X4 原生样稿通过：** 5090 已安装 `CorelDRAW X4 14.0.0.701`。以本地合成 CMYK TIFF 在 X4 中新建独立 `4000 × 500 mm` PowerClip，保存、关闭并重新打开 `D:\cdr-prepress-w12\smoke\x4-compat-gui\W12-native-x4.cdr`。文件 RIFF 标记为 `CDRE`（v14），重开后仍有一个原生矩形 PowerClip，内含一张 CMYK 位图（`Bitmap.Mode=5`）。证据见 `D:\cdr-prepress-w12\logs\CDR-W12-X4-1d7c5737a08843aa9b82b0311e65645a.log`。
+- **2021 → X4 整稿迁移仍阻塞：** 2021 的保存版本最低为 v15（X5）。`D:\cdr-prepress-w12\smoke\CDR-Phase1-W12-v15.cdr`（`CDRF`）在 2021 重开保留原生 PowerClip 和 CMYK 位图，但 X4 实开报格式不支持。2021 通过界面导出 `CMX - Corel Presentation Exchange Legacy` 后，X4 报有未识别成分；导入结果只剩一个零尺寸空群组，未保留 PowerClip。若需迁移整份稿件，使用支持 v15 读取和 v14 保存的中间版本（如 X5）另存，再在 X4 复验。X4 原生样稿仅验证同类对象及手工重建路径。共机验收时，先退出 X4 再在 2021 中用伴侣操作选框，边车要求当前会话仅运行一个受支持的 CorelDRAW 实例。 [Corel 另存旧版本说明](https://product.corel.com/help/CorelDRAW/540111148/CorelDRAW-en/CorelDRAW-Save-drawings.html)
 - **复验入口：** SSH 命令在会话 0，用户桌面在会话 1。使用同一用户和权限的交互桌面，以独立测试文档操作。5090 验收前已有 `ProxyEnable=1` 和 `Meta Tunnel`，本机测试前后均相同。
 
 ### 3.2 【必须门店做】门店网络侧 TCP 10443 复测
@@ -143,7 +143,7 @@
 | Codex 订阅桥接 | ⏸ 待做（可选） | 需业主 3 账号凭证 |
 | 5090 端到端验收（选框生图→CMYK→PowerClip→撤销） | 通过 | Nano Banana 3 生产请求及四段 `206` 下载 |
 | Windows 受控断流续传 | 通过 | 64 MiB 合成数据，经回环 SOCKS5；生产线路闪断未测 |
-| X4 终审 | 待实测 | v15 样稿已重开检查；仍需 v14 保存路径及 X4 终审机 |
+| X4 终审 | 部分通过 | 同机 X4 原生 v14 样稿可重开；2021 整稿另存 v14 的链路待验证 |
 
 ---
 
@@ -152,5 +152,5 @@
 1. 通读本文档 + [SPEC.md](SPEC.md) §2（铁律）与 §7（验收标准）。
 2. 验证 SSH 接入：`ssh -o BatchMode=yes aliyun-ecs 'echo ok'` 与 `ssh -o BatchMode=yes cdr-overseas 'echo ok'`。
 3. 跑一遍两个网关的测试确认代码健康：`gateway-cn/.venv/bin/python -m pytest tests/ -q`（27）与 `gateway-overseas/.venv/bin/python -m pytest tests/ -q`（14）。
-4. 按 §3.1 继续验收 X4 保存/打开及生产线路实地闪断，另行确认门店网络与机型覆盖范围。
+4. 按 §3.1 补验 2021 整稿转 v14 后用 X4 打开，以及生产线路实地闪断；另行确认门店网络与机型覆盖范围。
 5. 任何服务器改动前：复测内存、避让存量服务、密钥不进 git、改完跑测试再提交。
