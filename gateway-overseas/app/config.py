@@ -34,6 +34,7 @@ class Settings(BaseSettings):
     vertex_project: str | None = Field(None, pattern=r"^[a-zA-Z0-9_-]+$")
     vertex_access_token: SecretStr | None = None
     gemini_timeout_seconds: float = Field(240, ge=1, allow_inf_nan=False)
+    gemini_max_concurrent: int = Field(1, ge=1, le=2)
 
     @field_validator("shop_tokens")
     @classmethod

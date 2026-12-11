@@ -214,6 +214,18 @@ class StreamCache:
         async with self._lock:
             await self._delete_locked(cache_id)
 
+    @asynccontextmanager
+    async def generation_batch(self) -> AsyncIterator[list[CacheEntry]]:
+        entries: list[CacheEntry] = []
+        try:
+            yield entries
+            await anyio.lowlevel.checkpoint_if_cancelled()
+        except BaseException:
+            with anyio.CancelScope(shield=True):
+                for entry in entries:
+                    await self.discard(entry.cache_id)
+            raise
+
     async def _delete_locked(self, cache_id: str) -> bool:
         entry = self._entries.get(cache_id)
         if entry is None or cache_id in self._readers:

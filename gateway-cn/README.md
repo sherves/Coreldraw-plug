@@ -1,10 +1,10 @@
 # gateway-cn 国内网关
 
-网关只处理订阅、任务提示词、积分和 URL 文本。门店在本机直连 `https://*.byteimg.com` 下载即梦图片，参考图也留在门店电脑。本机执行人脸检测后，客户端通过 `ref.has_face` 报告结果。含人脸或需要传参考图时，客户端可根据响应转到海外 Nano Banana 3。
+网关只处理订阅、任务提示词、积分和 URL 文本。门店在本机直连字节 CDN 或经配置的私有 OSS 桶下载即梦图片。参考图留在门店电脑。本机执行人脸检测后，客户端通过 `ref.has_face` 报告结果。含人脸或需要传参考图时，客户端可根据响应转到海外 Nano Banana 3。
 
 ## 部署
 
-在国内机使用 Python 3.12。以专用系统用户安装 Dreamina CLI，在该用户的环境下运行 `dreamina login --headless`。服务以同一账号运行，使用该用户的登录态。
+国内网关使用 Python 3.12。传统 CDN 模式的 CLI 由专用系统用户运行，只获取文本元数据。`dreamina-canvas` 1.5.2 的下载流程由下文的独立执行环境承担。
 
 ```sh
 cd gateway-cn
@@ -75,12 +75,37 @@ server {
 | 路由 | 权限 | 请求与响应 |
 | --- | --- | --- |
 | `GET /api/v1/bootstrap` | 店员 | `200 {"payload":"…"}`。编码载荷和整个 JSON 响应均严格小于 2,000 字节。 |
-| `POST /api/v1/jimeng/generate` | 店员 | `{"prompt":"红金促销底纹","aspect_ratio":"16:9"}`。异步等待 CLI，返回 `{"image_urls":[…],"reference_face_detected":false}`。含可选 `"ref":{"has_face":true}` 时返回 `422` 和 `suggested_channel: "nano_banana_3"`。对无脸的参考图也返回该通道提示，并标记 `reference_face_detected: false`。客户端上传或内嵌的参考图会被拒绝。 |
+| `POST /api/v1/jimeng/generate` | 店员 | `{"prompt":"红金促销底纹","aspect_ratio":"16:9","n":4}`。`n` 为可选整数，只接受 `1`、`2`、`4`，默认 `1`。成功返回 `image_urls` 和 `reference_face_detected: false`。OSS 回包另含 `image_origin: "oss"`。CDN 保留原回包，省略 `n` 时保留旧版链接列表。支持多张的 CDN 命令需要配置 `{n}` 参数模板。传入 `ref` 时返回 `422` 和 `suggested_channel: "nano_banana_3"`，并按 `ref.has_face` 标记 `reference_face_detected`。参考图上传或内嵌会被拒绝。 |
 | `GET /api/v1/jimeng/credit` | 店员 | `200 {"remaining_credit":125}`。客户端可定期轮询。网关按 `credit_cache_seconds` 缓存最近一次成功结果，并合并同时到达的查询。 |
 | `PUT /api/v1/admin/subscription-source` | 管理员 | `{"url":"https://…"}` 或 `{"inline":"vless://…"}`。验证门店节点后原子写入配置并返回 `204`。 |
 | `PUT /api/v1/admin/staff-tokens` | 管理员 | `{"staff_token_sha256":["…","…"]}`。原子替换全部店员口令摘要。清空列表立即作废全部口令。成功返回 `204`。 |
 
 口令缺失或无效时返回 `401`。请求体媒体类型错误时返回 `415`。CLI 操作超时时返回 `504`。服务端错误响应不包含 CLI 原始输出或上游订阅地址。
+
+### 私有 OSS 元数据接入
+
+`dreamina_oss_executor` 缺省为 `null`。接入时由协调者在受保护配置中填入固定任务地址 `executor_url` 和精确的公网桶主机名 `download_host`，并通过受保护环境变量 `GATEWAY_CN_DREAMINA_OSS_EXECUTOR_BEARER` 注入独立服务口令。任务地址使用带有效 TLS 证书的 DNS 主机名和 HTTPS 443 端口。`download_host` 的格式为 `<bucket>.oss-cn-<region>.aliyuncs.com`。缺少执行器口令时，生成端点返回 `503`。
+
+国内网关用执行器口令发送 `POST` 到上述固定任务地址，请求 JSON 为 `{"prompt":"红金促销底纹","aspect_ratio":"16:9","n":4}`。执行器只需以 `200` 返回 `{"image_urls":[…]}`，张数与请求一致。网关核对 HTTPS 主机、OSS V4 签名字段和最长 600 秒的有效期，将原链接与 `image_origin: "oss"` 返回店员。执行器响应只接受未压缩的 `application/json`，上限 24 KiB，禁止重定向。生成总时限和并发沿用 `dreamina_timeout_seconds`、`dreamina_max_concurrent`。门店下载域名须由客户端另行配置和信任。
+
+执行器需要单独的中国区运行环境，与私有 OSS 桶同地域。它负责 CLI 登录态、专用画布、模型权限、临时磁盘和 OSS 角色授权。流程为创建生图任务、等待完成、按成功资源 ID 下载到仅服务账号可访问的临时目录、通过 `oss-cn-<region>-internal.aliyuncs.com` 上传到私有桶，然后用公网桶地址签发 600 秒的 V4 GET URL。使用 ASCII 对象键，例如 `jobs/<任务标识>/1.png`，签名所需请求头限于客户端会自动发送的 `Host`。临时文件在完成、失败或取消后清理，部分上传的对象由执行器回收。桶配置 1 天生命周期兜底。若要求对象在写入后 24 小时内彻底删除，执行器还须按对象到期时间主动清理，因为 OSS 生命周期按日执行。 [OSS V4 签名说明](https://www.alibabacloud.com/help/en/oss/developer-reference/add-signatures-to-urls) · [OSS 生命周期执行时点](https://www.alibabacloud.com/help/en/oss/analysis-of-the-reasons-why-the-oss-configuration-file-does-not-take-effect-after-its-lifecycle)
+
+以下是仓库核查过的 `dreamina-canvas` 1.5.2 接口，供独立执行环境复用。部署时使用参数数组调用，`DREAMINA_CLI`、`DREAMINA_PROFILE`、`DREAMINA_PROJECT`、`DREAMINA_MODEL` 和临时路径由该环境配置。 [即梦 CLI 命令核查](../docs/surveys/dreamina-cli.md)
+
+```bash
+"$DREAMINA_CLI" --profile "$DREAMINA_PROFILE" --region cn --format json --non-interactive \
+  node create image --project-id "$DREAMINA_PROJECT" --mode t2i --model "$DREAMINA_MODEL" \
+  --ratio "$DREAMINA_RATIO" --resolution 2K --count "$DREAMINA_COUNT" --prompt="$DREAMINA_PROMPT" \
+  --submit-id "$DREAMINA_SUBMIT_ID" --run
+
+"$DREAMINA_CLI" --profile "$DREAMINA_PROFILE" --region cn --format json --non-interactive \
+  operation wait "$DREAMINA_SUBMIT_ID" --project-id "$DREAMINA_PROJECT" --timeout 120s --interval 5s
+
+"$DREAMINA_CLI" --profile "$DREAMINA_PROFILE" --region cn --format json --non-interactive \
+  resource download "$DREAMINA_RESOURCE_ID" --project-id "$DREAMINA_PROJECT" --output "$DREAMINA_TEMP_FILE"
+```
+
+提交时持久记录提交 ID，并用返回的 `data.submission.submitId` 核对关联。等待超时或退出码 `20` 时用 `operation status` 查询同一提交。完成结果使用 `data.resources[].resourceId` 和资源状态，下载回执提供 `path`、`size`、`sha256`。执行器需在线核实实际账号的 `--count 2/4`、完成态资源、临时文件校验、内网上传和门店直拉。当前交付的是网关接入契约，独立执行器及其登录态、OSS 授权和可信下载主机仍待协调者接入。
 
 ### Bootstrap 载荷 v1
 

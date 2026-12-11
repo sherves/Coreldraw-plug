@@ -139,6 +139,23 @@ def test_jimeng_text_only_and_face_routing(configured_gateway):
     }
 
 
+def test_jimeng_cdn_multicandidate_template_preserves_response_shape(configured_gateway):
+    client, path, tokens, config = configured_gateway
+    generate = "/api/v1/jimeng/generate"
+    headers = bearer(tokens[0])
+    job = {"prompt": "batch {n}", "n": 4}
+    assert client.post(generate, headers=headers, json=job).status_code == 400
+    config["dreamina_generate_args"] = ["text2image", "--prompt={prompt}", "--ratio={aspect_ratio}", "--count={n}"]
+    path.write_text(json.dumps(config))
+    with TestClient(create_app(path)) as cdn:
+        response = cdn.post(generate, headers=headers, json=job)
+        assert response.status_code == 200
+        assert response.json() == {
+            "image_urls": [f"https://p9-dreamina.byteimg.com/{i}.png" for i in range(4)],
+            "reference_face_detected": False,
+        }
+
+
 def test_upstream_validates_type_before_read_and_refuses_redirect():
     class StubStream(httpx.AsyncByteStream):
         def __init__(self, body):

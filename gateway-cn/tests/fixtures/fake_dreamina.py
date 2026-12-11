@@ -13,6 +13,10 @@ elif sys.argv[1] == "text2image" and sys.argv[2] == "--prompt=--flag ; echo {asp
     assert sys.argv[3:] == ["--ratio=16:9", "--submit_poll=120"]
     print(json.dumps({"image_urls": ["https://p9-dreamina.byteimg.com/result.image?x=1"]}, indent=2))
     print("info: finished", file=sys.stderr)
+elif sys.argv[1:4] == ["text2image", "--prompt=batch {n}", "--ratio=1:1"]:
+    assert len(sys.argv) == 5 and sys.argv[4].startswith("--count=")
+    count = int(sys.argv[4].partition("=")[2])
+    print(json.dumps({"image_urls": [f"https://p9-dreamina.byteimg.com/{i}.png" for i in range(count)]}))
 elif "--prompt=slow" in sys.argv:
     time.sleep(30)
 elif "--prompt=oversize" in sys.argv:

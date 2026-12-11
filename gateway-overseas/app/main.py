@@ -66,6 +66,12 @@ async def read_download(cache_id: str, request: Request) -> AsyncIterator[OpenIm
         yield image
 
 
+async def cancel_on_disconnect(request: Request, scope: anyio.CancelScope) -> None:
+    while (await request.receive())["type"] != "http.disconnect":
+        pass
+    scope.cancel()
+
+
 def create_app(
     settings: Settings | None = None, *, transport: httpx.AsyncBaseTransport | None = None,
 ) -> FastAPI:
@@ -158,8 +164,18 @@ def create_app(
             raise GatewayError(400, "A prompt is required for generation")
 
         adapter = request.app.state.codex if job.channel == "codex" else request.app.state.nanobanana
-        entries = await adapter.generate(job)
-        return {"channel": job.channel, "images": [entry.download_info() for entry in entries]}
+        async with request.app.state.cache.generation_batch() as entries:
+            with anyio.CancelScope() as connection:
+                watcher = asyncio.create_task(cancel_on_disconnect(request, connection))
+                try:
+                    entries.extend(await adapter.generate(job))
+                finally:
+                    watcher.cancel()
+                    with anyio.CancelScope(shield=True), suppress(asyncio.CancelledError):
+                        await watcher
+            if connection.cancel_called:
+                raise GatewayError(499, "Client disconnected")
+            return {"channel": job.channel, "images": [entry.download_info() for entry in entries]}
 
     @application.get("/api/v1/download/{cache_id}", dependencies=business)
     async def download(request: Request, image: OpenImage = Depends(read_download)):

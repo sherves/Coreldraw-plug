@@ -1,3 +1,4 @@
+import asyncio
 import base64
 import hashlib
 import json
@@ -7,6 +8,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
+from app import codex_sub_adapter, nanobanana_adapter
 from app.config import Settings
 from app.main import create_app
 from app.stream_cache import CHUNK_SIZE
@@ -108,7 +110,8 @@ def test_range_downloads_with_four_concurrent_clients(tmp_path):
 
 
 @pytest.mark.parametrize("short_edge, expected_stages", [(2047, ["2K", "8K"]), (2048, ["8K"])])
-def test_8k_pipeline_streams_original_then_intermediate(tmp_path, short_edge, expected_stages):
+@pytest.mark.parametrize("style, instructions", [(None, "Preserve framing"), ("redraw", "Redraw blurred materials")])
+def test_8k_pipeline_streams_original_then_intermediate(tmp_path, short_edge, expected_stages, style, instructions):
     original = png_header(short_edge, 2400) + b"s" * (2 * CHUNK_SIZE)
     intermediate = png_header(2048, 2048) + b"p" * CHUNK_SIZE
     result = png_header(8192, 8192) + b"print image"
@@ -121,6 +124,8 @@ def test_8k_pipeline_streams_original_then_intermediate(tmp_path, short_edge, ex
         assert "mock-provider-secret" not in str(request.url)
         assert int(request.headers["Content-Length"]) == len(request.content)
         body = json.loads(request.content)
+        assert instructions in body["contents"][0]["parts"][0]["text"]
+        assert "纸张纹理" in body["contents"][0]["parts"][0]["text"]
         stage = body["generationConfig"]["imageConfig"]["imageSize"]
         raw_source = base64.b64decode(body["contents"][0]["parts"][1]["inlineData"]["data"])
         assert raw_source == (original if not stages else intermediate)
@@ -129,10 +134,13 @@ def test_8k_pipeline_streams_original_then_intermediate(tmp_path, short_edge, ex
 
     with setup(tmp_path, upstream) as client:
         original_id = upload(client, original).json()["cache_id"]
-        response = client.post("/api/v1/generate", headers=TOKEN, json={
+        job = {
             "channel": "nanobanana", "operation": "upscale", "resolution": "8K",
-            "source_cache_id": original_id,
-        })
+            "source_cache_id": original_id, "prompt": "纸张纹理",
+        }
+        if style is not None:
+            job["upscale_style"] = style
+        response = client.post("/api/v1/generate", headers=TOKEN, json=job)
         assert response.status_code == 200
         assert stages == expected_stages
         asset, = response.json()["images"]
@@ -193,3 +201,167 @@ def test_transparency_request_and_sanitized_provider_error(tmp_path):
         })
         assert response.status_code == 502
         assert "mock-provider-secret" not in response.text
+
+
+def test_strict_count_and_operation_options(tmp_path):
+    def upstream(_request):
+        pytest.fail("invalid requests must not reach providers")
+
+    with setup(tmp_path, upstream) as client:
+        job = {"channel": "nanobanana", "prompt": "logo"}
+        for count in (0, 3, 5, True, "2", 2.0, None):
+            assert client.post("/api/v1/generate", headers=TOKEN, json={**job, "n": count}).status_code == 422
+        for options in (
+            {"operation": "decompose", "n": 2}, {"operation": "upscale", "n": 4},
+            {"operation": "vector_cleanup", "vector_style": "flat_color", "n": 2},
+            {"operation": "vector_cleanup"}, {"vector_style": "monochrome"},
+            {"upscale_style": "preserve"}, {"operation": "upscale", "upscale_style": "unknown"},
+        ):
+            assert client.post("/api/v1/generate", headers=TOKEN, json={**job, **options}).status_code == 422
+
+
+@pytest.mark.parametrize("style, pattern", [("monochrome", "pure black"), ("flat_color", "solid color shapes")])
+def test_vector_cleanup_uses_source_and_fixed_2k(tmp_path, style, pattern):
+    original = png_header() + b"logo"
+    calls = []
+
+    def upstream(request):
+        body = json.loads(request.content)
+        prompt, source = body["contents"][0]["parts"]
+        assert pattern in prompt["text"]
+        assert "No " in prompt["text"] and "gradients" in prompt["text"]
+        assert base64.b64decode(source["inlineData"]["data"]) == original
+        assert body["generationConfig"]["imageConfig"]["imageSize"] == "2K"
+        calls.append(body)
+        return gemini_image(png_header() + b"cleaned logo")
+
+    with setup(tmp_path, upstream) as client:
+        source = upload(client, original).json()
+        job = {"channel": "nanobanana", "operation": "vector_cleanup", "vector_style": style}
+        for invalid in (
+            job, {**job, "source_cache_id": source["cache_id"], "resolution": "4K"},
+            {**job, "channel": "codex", "source_cache_id": source["cache_id"]},
+        ):
+            assert client.post("/api/v1/generate", headers=TOKEN, json=invalid).status_code == 400
+        assert not calls
+        response = client.post("/api/v1/generate", headers=TOKEN, json={**job, "source_cache_id": source["cache_id"]})
+        assert response.status_code == 200
+        assert len(response.json()["images"]) == len(calls) == 1
+
+
+@pytest.mark.anyio
+async def test_gemini_candidates_are_serial_ordered_and_downloadable(tmp_path):
+    active = peak = count = 0
+    prompt_order = []
+
+    async def upstream(request):
+        nonlocal active, peak, count
+        active += 1
+        peak = max(active, peak)
+        count += 1
+        index = count
+        body = json.loads(request.content)
+        text = body["contents"][0]["parts"][0]["text"]
+        prompt_order.append(text)
+        await asyncio.sleep(0.01)
+        active -= 1
+        return gemini_image(png_header() + bytes([index]))
+
+    app = create_app(Settings(cache_dir=tmp_path, shop_tokens=["staff-one"], gemini_api_key="mock"),
+                     transport=httpx.MockTransport(upstream))
+    async with app.router.lifespan_context(app):
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://local") as client:
+            first, second = await asyncio.gather(*[
+                client.post("/api/v1/generate", headers=TOKEN, json={
+                    "channel": "nanobanana", "prompt": prompt, "n": n,
+                }) for prompt, n in [("four", 4), ("two", 2)]
+            ])
+            assert first.status_code == second.status_code == 200
+            assert peak == 1 and count == 6
+            assert prompt_order in (["four"] * 4 + ["two"] * 2, ["two"] * 2 + ["four"] * 4)
+            for response, prompt, expected_count in [(first, "four", 4), (second, "two", 2)]:
+                images = response.json()["images"]
+                assert len({image["cache_id"] for image in images}) == expected_count
+                for image, index in zip(images, [i for i, text in enumerate(prompt_order, 1) if text == prompt]):
+                    part = await client.get(image["download_url"], headers={**TOKEN, "Range": "bytes=-1"})
+                    assert part.status_code == 206 and part.content == bytes([index])
+
+
+@pytest.mark.parametrize("failure", ["bad_second_candidate", "codex_deadline", "upscale_deadline"])
+def test_batch_failure_removes_cached_outputs(tmp_path, monkeypatch, failure):
+    calls = 0
+    original = png_header() + b"source"
+
+    async def upstream(request):
+        nonlocal calls
+        calls += 1
+        if request.url.host == "127.0.0.1":
+            return httpx.Response(200, content=png_header(), headers={"Content-Type": "image/png"})
+        if calls == 1:
+            return gemini_image(png_header(2048, 2048))
+        if failure == "upscale_deadline":
+            await asyncio.sleep(10)
+        return httpx.Response(200, json={"malformed": "no image"})
+
+    with setup(tmp_path, upstream, codex_min_interval_seconds=1) as client:
+        source = upload(client, original).json()
+        job = {"channel": "nanobanana", "prompt": "art", "n": 2}
+        if failure == "codex_deadline":
+            monkeypatch.setattr(codex_sub_adapter, "CODEX_BATCH_TIMEOUT_SECONDS", 0.2)
+            job["channel"] = "codex"
+        if failure == "upscale_deadline":
+            monkeypatch.setattr(nanobanana_adapter, "EIGHT_K_TIMEOUT_SECONDS", 0.2)
+            job = {"channel": "nanobanana", "operation": "upscale", "resolution": "8K",
+                   "source_cache_id": source["cache_id"]}
+        response = client.post("/api/v1/generate", headers=TOKEN, json=job)
+        assert response.status_code == (502 if failure == "bad_second_candidate" else 504)
+        assert calls == (1 if failure == "codex_deadline" else 2)
+        assert {path.stem for path in tmp_path.glob("*.png")} == {source["cache_id"]}
+        assert not list(tmp_path.glob("*.part"))
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("channel", ["nanobanana", "codex"])
+async def test_disconnect_cancels_provider_and_discards_first_candidate(tmp_path, channel):
+    second_started = asyncio.Event()
+    provider_cancelled = asyncio.Event()
+    calls = 0
+
+    async def upstream(_request):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            if channel == "codex":
+                encoded = base64.b64encode(png_header()).decode()
+                return httpx.Response(200, json={"data": [{"b64_json": encoded}]})
+            return gemini_image(png_header())
+        assert len(list(tmp_path.glob("*.png"))) == 1
+        second_started.set()
+        try:
+            await asyncio.sleep(30)
+        finally:
+            provider_cancelled.set()
+
+    app = create_app(Settings(cache_dir=tmp_path, shop_tokens=["staff-one"], gemini_api_key="mock",
+                              codex_min_interval_seconds=1), transport=httpx.MockTransport(upstream))
+    body = json.dumps({"channel": channel, "prompt": "art", "n": 4}).encode()
+    messages = []
+
+    async def receive():
+        nonlocal body
+        if body:
+            data, body = body, b""
+            return {"type": "http.request", "body": data}
+        await second_started.wait()
+        return {"type": "http.disconnect"}
+
+    async def send(message):
+        messages.append(message)
+
+    scope = {"type": "http", "method": "POST", "path": "/api/v1/generate", "query_string": b"",
+             "headers": [(b"authorization", b"Bearer staff-one"), (b"content-type", b"application/json")]}
+    async with app.router.lifespan_context(app):
+        await asyncio.wait_for(app(scope, receive, send), timeout=4)
+    assert messages[0]["status"] == 499
+    assert calls == 2 and provider_cancelled.is_set()
+    assert not list(tmp_path.glob("*.png")) and not list(tmp_path.glob("*.part"))

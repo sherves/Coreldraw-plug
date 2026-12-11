@@ -20,10 +20,11 @@ from fastapi import Depends, FastAPI, HTTPException
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from pydantic import BaseModel, ConfigDict, Field, HttpUrl, ValidationError, model_validator
+from pydantic import BaseModel, ConfigDict, Field, HttpUrl, ValidationError, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from .dreamina_oss import DreaminaOssConfig, DreaminaOssService
 from .dreamina_service import DreaminaError, DreaminaService, DreaminaTimeout, ReferenceFaceDetected
 from .sub_vault import (
     DEFAULT_ITERATIONS,
@@ -92,6 +93,7 @@ class GatewayConfig(StaffTokens):
     dreamina_credit_args: tuple[str, ...] | None = None
     dreamina_timeout_seconds: float = Field(default=150, gt=0, le=360)
     dreamina_max_concurrent: int = Field(default=1, ge=1, le=4)
+    dreamina_oss_executor: DreaminaOssConfig | None = None
     credit_cache_seconds: int = Field(default=60, ge=0, le=600)
 
     @model_validator(mode="after")
@@ -120,6 +122,14 @@ class GenerateRequest(InputModel):
     prompt: str = Field(min_length=1, max_length=2000, pattern=r"^[^\x00]+$")
     aspect_ratio: Literal["1:1", "4:3", "3:4", "16:9", "9:16", "3:2", "2:3", "21:9"] = "1:1"
     ref: Reference | None = None
+    n: int = Field(1, strict=True)
+
+    @field_validator("n")
+    @classmethod
+    def validate_count(cls, value: int) -> int:
+        if value not in (1, 2, 4):
+            raise ValueError("n must be 1, 2 or 4")
+        return value
 
 
 class TextBodyMiddleware:
@@ -233,7 +243,9 @@ def _routing_hint(has_face: bool) -> JSONResponse:
     )
 
 
-def create_app(config_path: Path | str | None = None) -> FastAPI:
+def create_app(
+    config_path: Path | str | None = None, *, executor_transport: httpx.AsyncBaseTransport | None = None,
+) -> FastAPI:
     path = Path(config_path) if config_path is not None else Environment().config
     try:
         config = GatewayConfig.model_validate_json(path.read_bytes())
@@ -248,6 +260,12 @@ def create_app(config_path: Path | str | None = None) -> FastAPI:
         max_concurrent=config.dreamina_max_concurrent,
         credit_args=config.dreamina_credit_args,
     )
+    oss = None
+    if config.dreamina_oss_executor is not None:
+        oss = DreaminaOssService(
+            config.dreamina_oss_executor, os.environ.get("GATEWAY_CN_DREAMINA_OSS_EXECUTOR_BEARER"),
+            timeout=config.dreamina_timeout_seconds, max_concurrent=config.dreamina_max_concurrent,
+        )
     verifier = PasswordHasher()
     admin_workers = anyio.CapacityLimiter(1)
     bootstrap_workers = anyio.CapacityLimiter(2)
@@ -259,7 +277,16 @@ def create_app(config_path: Path | str | None = None) -> FastAPI:
             timeout=8, follow_redirects=False, trust_env=False
         ) as client:
             app.state.subscription_client = client
-            yield
+            if oss is None or oss.bearer is None:
+                yield
+            else:
+                async with httpx.AsyncClient(
+                    transport=executor_transport, timeout=httpx.Timeout(None, connect=8),
+                    follow_redirects=False, trust_env=False, headers={"Accept-Encoding": "identity"},
+                    limits=httpx.Limits(max_connections=config.dreamina_max_concurrent),
+                ) as executor_client:
+                    app.state.executor_client = executor_client
+                    yield
 
     app = FastAPI(title="China Gateway", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
     app.add_middleware(TextBodyMiddleware)
@@ -332,17 +359,28 @@ def create_app(config_path: Path | str | None = None) -> FastAPI:
     async def generate(request: GenerateRequest, token: str = Depends(staff)):
         if request.ref is not None:
             return _routing_hint(request.ref.has_face)
+        if oss is not None and oss.bearer is None:
+            raise HTTPException(503, "Dreamina executor credentials are unavailable")
+        if oss is None and request.n != 1 and not dreamina.supports_generation_count:
+            raise HTTPException(400, "Dreamina CDN mode does not support the requested image count")
         try:
-            links = await dreamina.generate(request.prompt, request.aspect_ratio)
+            if oss is not None:
+                links = await oss.generate(app.state.executor_client, request.prompt, request.aspect_ratio, request.n)
+            else:
+                count = request.n if "n" in request.model_fields_set else None
+                links = await dreamina.generate(request.prompt, request.aspect_ratio, count)
         except ReferenceFaceDetected:
             require_current_staff(token)
             return _routing_hint(True)
         except DreaminaTimeout:
-            raise HTTPException(504, "Dreamina CLI timed out") from None
+            raise HTTPException(504, "Dreamina generation timed out" if oss else "Dreamina CLI timed out") from None
         except DreaminaError:
             raise HTTPException(502, "Dreamina generation unavailable") from None
         require_current_staff(token)
-        return {"image_urls": links, "reference_face_detected": False}
+        response = {"image_urls": links, "reference_face_detected": False}
+        if oss is not None:
+            response["image_origin"] = "oss"
+        return response
 
     @app.get("/api/v1/jimeng/credit")
     async def credit(token: str = Depends(staff)):

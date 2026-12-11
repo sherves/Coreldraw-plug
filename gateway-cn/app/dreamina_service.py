@@ -188,6 +188,7 @@ class DreaminaService:
     ) -> None:
         self.executable = executable
         self.generate_args = generate_args
+        self.supports_generation_count = any("{n}" in arg for arg in generate_args)
         self.credit_args = credit_args
         self.timeout_seconds = timeout_seconds
         self.credit_cache_seconds = credit_cache_seconds
@@ -240,14 +241,18 @@ class DreaminaService:
             raise DreaminaError("Dreamina CLI failed")
         return stdout, stderr
 
-    async def generate(self, prompt: str, aspect_ratio: str) -> list[str]:
-        values = {"{prompt}": prompt, "{aspect_ratio}": aspect_ratio}
-        template = re.compile(r"\{prompt\}|\{aspect_ratio\}")
+    async def generate(self, prompt: str, aspect_ratio: str, n: int | None = None) -> list[str]:
+        values = {"{prompt}": prompt, "{aspect_ratio}": aspect_ratio, "{n}": str(n or 1)}
+        template = re.compile(r"\{prompt\}|\{aspect_ratio\}|\{n\}")
         args = [template.sub(lambda match: values[match.group()], arg) for arg in self.generate_args]
         stdout, stderr = await self._run(*args)
         links = list(dict.fromkeys(extract_cdn_links(stdout) + extract_cdn_links(stderr)))
         if not links:
             raise DreaminaError("Dreamina CLI did not return a supported CDN link")
+        if n is not None:
+            if len(links) < n:
+                raise DreaminaError("Dreamina CLI returned too few supported CDN links")
+            return links[:n]
         return links
 
     async def user_credit(self) -> int:

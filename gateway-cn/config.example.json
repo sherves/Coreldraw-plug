@@ -11,5 +11,6 @@
   "dreamina_generate_args": ["text2image", "--prompt={prompt}", "--ratio={aspect_ratio}", "--submit_poll=120"],
   "dreamina_timeout_seconds": 150,
   "dreamina_max_concurrent": 1,
+  "dreamina_oss_executor": null,
   "credit_cache_seconds": 60
 }

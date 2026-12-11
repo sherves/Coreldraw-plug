@@ -12,6 +12,9 @@
 
 Phase 2 按根目录 [PHASE2_UPGRADE_PLAN.md](PHASE2_UPGRADE_PLAN.md) 推进。业主已确认即梦只做私有 OSS 方案，取消海外直连试验。现有国内网关继续不经手图片：即梦资源下载与 OSS 内网上传需要独立的国内同地域执行环境，网关仅转发生成参数及短期签名链接。独立执行环境、私有桶及授权待落实。
 
+- **第一波界面：** 5090 的 `D:\cdr-prepress-phase2\portable-resize\cdr-desktop-companion.exe` 已通过 Release 构建；实测自由拖动、重开恢复位置、折叠/展开、拉宽到约 930 逻辑像素及吸附调色板避让。候选画廊、灯箱、历史与确认置入已接线；四张完整选图并实际置入仍待新版客户端复验。
+- **第一波网关：** `gateway-cn` 51 项、`gateway-overseas` 25 项测试通过。海外新版已部署，同机 Nano Banana 3 一次 `8:1` 四候选请求约 38 秒，四张各取 Range 均为 206。原 release 留于 `/opt/gateway-overseas/release-before-phase2-wave1`；代理、`x-ui`、`sub-hub` 未重启。国内 OSS 纯元数据代码通过测试，未配置生产执行环境。
+
 ---
 
 ## 1. 如何接入（接手方最先要看的一节）
@@ -103,7 +106,7 @@ Phase 2 按根目录 [PHASE2_UPGRADE_PLAN.md](PHASE2_UPGRADE_PLAN.md) 推进。�
 7. **国内机存量业务须避让**：Caddy（80/443，birdiecut.cn）、hongtao-mini（8100）、frps（7000）、RustDesk（21115-21119）、tailscaled、sshd。Caddy 只允许**追加**站点块，先 `caddy validate` 再 `systemctl reload`（**不 restart**）。
 8. **Gemini 模型名以 Google 官方在售为准**：用 `gemini-nano-banana-3`（旧默认 `gemini-3.1-flash-image-preview` 是已停用的 Nano Banana 2）。改模型名时用业主的真实 Key 调官方模型列表 API 核实，勿凭猜。
 9. **客户端网关 URL 必须保持可配置**（不硬编码），支撑日后从 birdiecut 子域名换回 `.com`。
-10. **改任何代码前先看文件所有权**（Worker 间严格互斥，见 §5）；改完跑对应测试（gateway-cn 27、gateway-overseas 14）再提交。
+10. **改任何代码前先看文件所有权**（Worker 间严格互斥，见 §5）；改完跑对应测试（当前 gateway-cn 51、gateway-overseas 25）再提交。
 
 ---
 
@@ -123,7 +126,7 @@ Phase 2 按根目录 [PHASE2_UPGRADE_PLAN.md](PHASE2_UPGRADE_PLAN.md) 推进。�
 ## 6. 六大铁律（红线，详见 SPEC.md §2）
 
 1. **客户端代理零落盘、零系统代理入侵**：xray 配置经内存 stdin 管道注入（`xray run -config stdin:`），硬盘严禁出现明文节点配置；不改 Windows 系统代理注册表、不装 TUN；本地代理仅监听 `127.0.0.1` 随机端口 + 每次启动随机一次性 32 位 SOCKS5 账密（仅内存）。
-2. **国内机零图片字节**：只下发 <2KB `AES-256-GCM` 加密订阅 + 字节官方国内 CDN 直链文本，门店百兆宽带直拉。**海外机零像素解码**：256KB 分块写 `/tmp/cdr_cache`、HTTP Range、30 分钟清理，严禁 Pillow/OpenCV。
+2. **国内网关机零图片字节**：只下发 <2KB `AES-256-GCM` 加密订阅，及转发即梦参数和短期私有 OSS 链接。独立即梦执行环境与桶同地域，门店直连 OSS 取图。**海外机零像素解码**：256KB 分块写 `/tmp/cdr_cache`、HTTP Range、30 分钟清理，严禁 Pillow/OpenCV。
 3. **海外路由硬锁**：门店专用账号流量强制回环重定向至海外机 `127.0.0.1:8000`，逆向提取节点也只能访问该回环。
 4. **印前重计算 100% 在店员 Windows 本地**：OCR、ICC 转 CMYK、K100 提纯、刀线拟合、拆层融合。
 5. **CDR 原生对象 + 单步撤销**：只写标准 CMYK/RGBA 位图、美工字、闭合贝塞尔、PowerClip；每次写入包在 `BeginCommandGroup`/`EndCommandGroup`，一次 `Ctrl+Z` 干净撤回。

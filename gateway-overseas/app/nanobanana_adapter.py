@@ -1,5 +1,6 @@
 """Gemini and Vertex image generation with disk-backed reference images."""
 
+import asyncio
 import base64
 import json
 from collections.abc import AsyncIterator
@@ -16,14 +17,34 @@ from .upstream_images import save_provider_response
 
 EIGHT_K_TIMEOUT_SECONDS = 360
 CAPABILITIES = {
-    "operations": ["generate", "decompose", "upscale"],
+    "operations": ["generate", "decompose", "upscale", "vector_cleanup"],
+    "generation_counts": [1, 2, 4],
     "supports_transparent_background": True,
     "decompose_max_resolution": "2K",
     "decompose_thinking_level": "high",
     "upscale_8k_timeout_seconds": EIGHT_K_TIMEOUT_SECONDS,
+    "upscale_styles": ["preserve", "redraw"],
+    "vector_cleanup_resolution": "2K",
+    "vector_styles": ["monochrome", "flat_color"],
 }
 GEMINI_IMAGE_PATH = ("candidates", None, "content", "parts", None, "inlineData", "data")
 MIN_DIRECT_8K_SHORT_EDGE = 2048
+VECTOR_PROMPTS = {
+    "monochrome": (
+        "Reconstruct this artwork for laser cutting and vector tracing. Use only pure black "
+        "and pure white at maximum contrast with solid fills and sharp closed edges. "
+        "No gray, gradients, shadows, halftones, or textures."
+    ),
+    "flat_color": (
+        "Reconstruct this logo as flat vector-ready artwork. Use distinct high-contrast solid "
+        "color shapes, sharp closed edges, and a clean white or transparent background. "
+        "No gradients, shadows, textures, or color transitions within a shape."
+    ),
+}
+UPSCALE_PROMPTS = {
+    "preserve": "Preserve framing, layout, text, and proportions. Restore detail without adding objects.",
+    "redraw": "Preserve framing and layout. Redraw blurred materials with crisp high-resolution textures.",
+}
 
 
 def _json(value: object) -> bytes:
@@ -35,6 +56,7 @@ class NanoBananaAdapter:
         self.settings = settings
         self.client = client
         self.cache = cache
+        self._generation_slot = asyncio.Semaphore(settings.gemini_max_concurrent)
 
     def _target(self) -> tuple[str, dict[str, str]]:
         model = self.settings.gemini_image_model
@@ -58,7 +80,7 @@ class NanoBananaAdapter:
 
     async def generate(self, request: GenerateRequest) -> list[CacheEntry]:
         resolution = request.resolution or {
-            "generate": "1K", "decompose": "2K", "upscale": "4K",
+            "generate": "1K", "decompose": "2K", "upscale": "4K", "vector_cleanup": "2K",
         }[request.operation]
         if request.operation == "decompose":
             if resolution not in ("1K", "2K"):
@@ -69,78 +91,95 @@ class NanoBananaAdapter:
             raise GatewayError(400, "layer_count applies only to layer decomposition")
         if request.operation == "upscale" and resolution not in ("4K", "8K"):
             raise GatewayError(400, "Upscale resolution must be 4K or 8K")
+        if request.operation == "vector_cleanup" and resolution != "2K":
+            raise GatewayError(400, "Vector cleanup uses a fixed 2K resolution")
         if request.operation != "generate" and request.source_cache_id is None:
             raise GatewayError(400, "Upload a source image and supply its source_cache_id")
 
         timeout = EIGHT_K_TIMEOUT_SECONDS if resolution == "8K" else self.settings.gemini_timeout_seconds
         try:
-            with anyio.fail_after(timeout):
-                if request.source_cache_id is None:
-                    return [await self._render(request, resolution)]
-                async with self.cache.open(request.source_cache_id) as source:
-                    if request.operation == "decompose":
-                        return await self._decompose(request, resolution, source)
-                    if request.operation == "upscale":
-                        return [await self._upscale(request, resolution, source)]
-                    return [await self._render(request, resolution, source)]
+            async with self.cache.generation_batch() as entries:
+                with anyio.fail_after(timeout):
+                    async with self._generation_slot:
+                        await self._generate(request, resolution, entries)
+                    await anyio.lowlevel.checkpoint_if_cancelled()
+                return entries
         except (TimeoutError, httpx.TimeoutException):
             raise GatewayError(504, "Gemini image generation timed out") from None
         except httpx.HTTPError:
             raise GatewayError(502, "Gemini image provider is unavailable") from None
 
+    async def _generate(
+        self, request: GenerateRequest, resolution: Resolution, entries: list[CacheEntry],
+    ) -> None:
+        if request.source_cache_id is None:
+            for _ in range(request.n):
+                await self._render(request, resolution, entries)
+            return
+        async with self.cache.open(request.source_cache_id) as source:
+            if request.operation == "decompose":
+                await self._decompose(request, resolution, source, entries)
+            elif request.operation == "upscale":
+                await self._upscale(request, resolution, source, entries)
+            elif request.operation == "vector_cleanup":
+                assert request.vector_style is not None  # Validated by GenerateRequest.
+                instructions = VECTOR_PROMPTS[request.vector_style]
+                cleanup = request.model_copy(update={"prompt": f"{instructions}\n{request.prompt}"})
+                await self._render(cleanup, resolution, entries, source)
+            else:
+                for _ in range(request.n):
+                    await self._render(request, resolution, entries, source)
+
     async def _decompose(
         self, request: GenerateRequest, resolution: Resolution, source: OpenImage,
-    ) -> list[CacheEntry]:
+        entries: list[CacheEntry],
+    ) -> None:
         layer_count = request.layer_count or 4
-        entries = []
-        try:
-            # Request one image per layer so each result has a stable position in the stack.
-            for index in range(layer_count):
-                instructions = (
-                    f"Decompose this poster into exactly {layer_count} raster layers. "
-                    "Keep the original framing and coordinates, and omit lettering. "
-                    "Layer 0 is a clean background. The remaining layers contain distinct "
-                    "foreground objects, ordered back to front, on transparent canvases. "
-                    f"Return only layer {index}."
-                )
-                layer_request = request.model_copy(update={
-                    "prompt": f"{instructions}\n{request.prompt}",
-                    "thinking_level": "high",
-                    "background": "opaque" if index == 0 else "transparent",
-                })
-                entries.append(await self._render(layer_request, resolution, source))
-            return entries
-        except BaseException:
-            with anyio.CancelScope(shield=True):
-                for entry in entries:
-                    await self.cache.discard(entry.cache_id)
-            raise
+        # Request one image per layer so each result has a stable position in the stack.
+        for index in range(layer_count):
+            instructions = (
+                f"Decompose this poster into exactly {layer_count} raster layers. "
+                "Keep the original framing and coordinates, and omit lettering. "
+                "Layer 0 is a clean background. The remaining layers contain distinct "
+                "foreground objects, ordered back to front, on transparent canvases. "
+                f"Return only layer {index}."
+            )
+            layer_request = request.model_copy(update={
+                "prompt": f"{instructions}\n{request.prompt}",
+                "thinking_level": "high",
+                "background": "opaque" if index == 0 else "transparent",
+            })
+            await self._render(layer_request, resolution, entries, source)
 
     async def _upscale(
         self, request: GenerateRequest, resolution: Resolution, source: OpenImage,
-    ) -> CacheEntry:
+        entries: list[CacheEntry],
+    ) -> None:
+        instructions = UPSCALE_PROMPTS[request.upscale_style or "preserve"]
         target = request.model_copy(update={
-            "prompt": f"Re-render in {resolution} for print. Preserve framing, layout, text, "
-                      f"and proportions. Restore detail without adding objects.\n{request.prompt}",
+            "prompt": f"Re-render in {resolution} for print. {instructions}\n{request.prompt}",
         })
         if resolution != "8K" or await source_short_edge(source) >= MIN_DIRECT_8K_SHORT_EDGE:
-            return await self._render(target, resolution, source)
+            await self._render(target, resolution, entries, source)
+            return
 
-        redraw = request.model_copy(update={
-            "prompt": "Re-render as a 2K reference for upscaling. Preserve the source framing, "
-                      f"layout, text, and proportions.\n{request.prompt}",
+        reference = request.model_copy(update={
+            "prompt": f"Re-render as a 2K reference for upscaling. {instructions}\n{request.prompt}",
         })
-        intermediate = await self._render(redraw, "2K", source)
+        intermediate: list[CacheEntry] = []
         try:
-            async with self.cache.open(intermediate.cache_id) as redrawn_source:
-                return await self._render(target, "8K", redrawn_source)
+            await self._render(reference, "2K", intermediate, source)
+            async with self.cache.open(intermediate[0].cache_id) as redrawn_source:
+                await self._render(target, "8K", entries, redrawn_source)
         finally:
             with anyio.CancelScope(shield=True):
-                await self.cache.discard(intermediate.cache_id)
+                for entry in intermediate:
+                    await self.cache.discard(entry.cache_id)
 
     async def _render(
-        self, request: GenerateRequest, resolution: Resolution, source: OpenImage | None = None,
-    ) -> CacheEntry:
+        self, request: GenerateRequest, resolution: Resolution, entries: list[CacheEntry],
+        source: OpenImage | None = None,
+    ) -> None:
         url, headers = self._target()
         image_config = {"imageSize": resolution}
         if request.aspect_ratio:
@@ -175,5 +214,4 @@ class NanoBananaAdapter:
         headers["Content-Type"] = "application/json"
         headers["Content-Length"] = str(len(prefix) + encoded_size + len(suffix))
         async with self.client.stream("POST", url, headers=headers, content=body()) as response:
-            entries = await save_provider_response(response, self.cache, GEMINI_IMAGE_PATH)
-        return entries[0]
+            entries.extend(await save_provider_response(response, self.cache, GEMINI_IMAGE_PATH, max_images=1))
