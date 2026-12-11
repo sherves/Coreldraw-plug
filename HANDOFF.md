@@ -8,7 +8,7 @@
 
 ## 0. 一句话现状
 
-**Phase 1 主流程已在 5090 的 CorelDRAW 2021 真机跑通。** 店员登录、生产隧道、`8:1` 真实生图、四段 Range、本地 CMYK、PowerClip 和一次撤销均通过。X4 文件兼容性和断网后的续传仍待实测。Codex 订阅桥接是另一条未部署的通道。
+**Phase 1 主流程已在 5090 的 CorelDRAW 2021 真机跑通。** 店员登录、生产隧道、`8:1` 真实生图、四段 Range、本地 CMYK、PowerClip 和一次撤销均通过。受控 TCP 断流续传也已通过；X4 文件兼容性及生产线路实地闪断仍待实测。Codex 订阅桥接是另一条未部署的通道。
 
 ---
 
@@ -68,8 +68,9 @@
 - **本机试运行：** `D:\cdr-prepress-w12\publish\portable-host-attach\cdr-desktop-companion.exe`。保留旁置 `windows-cdr-bridge.exe`、`xray.exe` 和 `resources\JapanColor2011Coated.icc`。构建注入 `CDR_BOOTSTRAP_URL=https://gw.birdiecut.cn`。新版 NSIS 包在 `D:\cdr-prepress-w12\publish\installer-host-attach`，SHA-256 为 `dd8d489b476a6f03f7a735b3a111a1911598d06a09f8df8c728ab818a07f2cb1`，离线解包已核对修复后的边车及旁置资源，未运行安装程序。初版 `portable-local-test` 留作构建证据。当前产物未签名，仅供本机验收；随商业产品出售 ICC 文件的许可尚未确认。
 - **已有实测：** `.NET publish`、`npm run check`、Tauri Release/NSIS、6 项无界面 JSON-RPC、Xray stdin 配置解析，以及 C# 与 Rust 用合成图输出嵌入 ICC 的 CMYK TIFF。免安装版验证了吸附、折叠/展开、本地拒绝格式错误的店员口令、网关拒绝格式正确的假口令，以及管理员密码拒绝、解锁和重新锁定。临时测试哈希已移除。Windows 构建日志与哈希见 `D:\cdr-prepress-w12\logs`。
 - **COM 附加与撤销已复验：** CorelDRAW 2021 缺 ROT（`MK_E_UNAVAILABLE`）时，新边车经同会话单实例、版本及窗口 PID 核验后附加。伴侣 UI 读出 `4,000 × 500 mm · 8:1`。将合成 CMYK TIFF 置入后，PowerClip 内容计数从 `0` 到 `1`；一次 `Ctrl+Z` 回到 `0`，原框和形状 ID 保留。仅使用独立测试文档。证据见 5090 `D:\cdr-prepress-w12\logs\com-inspect-selection.log`、`com-import.log`、`com-verify-undo.log`。CDR 2020/2022 尚未实测。
-- **生产全链路已实测：** 业主在 5090 客户端登录后显示「隧道已连接」。Xray 仅监听 `127.0.0.1`，无认证 SOCKS5 握手返回 `05 FF`。用独立 `4000 × 500 mm` 门头框生成红金餐饮底纹，海外网关生图 `200`，同一图像四段下载均 `206`。四段合计 `560157` B，Windows 转出 `5944546` B 的 CMYK TIFF。点击「确认置入选框」后实际 PowerClip 含一张 CMYK 位图，一次 `Ctrl+Z` 后内容清空、原框 ID 保留。置入后本轮临时图像目录已清理。Windows 证据见 `com-prepare-live.log`、`com-inspect-live.log`、`com-verify-live-undo.log`。断网恢复、有效账密重启轮换和 8K 长传输未覆盖。
-- **X4 阻塞：** 5090 的 CorelDRAW 2021「保存绘图」版本列表最低为 `15.0`（X5），没有 `14.0`（X4），COM 指定版本 14 也未产出文件。测试文档已保留为 `D:\cdr-prepress-w12\smoke\CDR-Phase1-W12-v15.cdr`，其 `content/riffData.cdr` 的 RIFF 格式码为 `CDRF`（v15）。需使用能保存 v14 的中间版本或工作流，再由 X4 终审机实际打开检查。
+- **生产全链路已实测：** 业主在 5090 客户端登录后显示「隧道已连接」。Xray 仅监听 `127.0.0.1`，无认证 SOCKS5 握手返回 `05 FF`。用独立 `4000 × 500 mm` 门头框生成红金餐饮底纹，海外网关生图 `200`，同一图像四段下载均 `206`。四段合计 `560157` B，Windows 转出 `5944546` B 的 CMYK TIFF。点击「确认置入选框」后实际 PowerClip 含一张 CMYK 位图，一次 `Ctrl+Z` 后内容清空、原框 ID 保留。置入后本轮临时图像目录已清理。Windows 证据见 `com-prepare-live.log`、`com-inspect-live.log`、`com-verify-live-undo.log`。有效账密重启轮换和 8K 长传输未覆盖。
+- **受控断流续传通过：** 5090 用仓库原版 `range_downloader.rs` 编译驱动，经独立 Xray 26.6.22 回环 SOCKS5 下载 `67,108,901` B 测试数据。第 2 段已写入 `3,145,851` B 后关闭该 TCP 连接，客户端约 2 秒后从字节 `19,923,076` 继续，其余三段均只请求一次；合并文件与源的 SHA-256 一致。复用已有分段、拒绝错误 `Content-Range` 均通过。证据见 `D:\cdr-prepress-w12\smoke\range-resume\summary.json`、`http-events.ndjson`；测试监听和临时数据已清理。此次覆盖断流恢复逻辑，生产线路与真实 8K 未受影响，也未作为本次结果。
+- **X4 阻塞：** 5090 只查到 CorelDRAW 2021，其「保存绘图」版本最低为 `15.0`（X5）；指定 `14.0`（X4）未产出文件。`D:\cdr-prepress-w12\smoke\CDR-Phase1-W12-v15.cdr` 的 RIFF 格式码为 `CDRF`，用 2021 重新打开副本后，仍是一个 `4000 × 500 mm` 矩形 PowerClip，含一张 CMYK 位图。证据见 `D:\cdr-prepress-w12\logs\x4-compat-gui-open.log`。接下来用支持写入 v14 的 CorelDRAW（例如已有的 X5）打开 v15 样稿并另存副本，再在 X4 终审机实开，核对尺寸、颜色、图像外观与进入/编辑原生 PowerClip。 [Corel 另存旧版本说明](https://product.corel.com/help/CorelDRAW/540111148/CorelDRAW-en/CorelDRAW-Save-drawings.html)
 - **复验入口：** SSH 命令在会话 0，用户桌面在会话 1。使用同一用户和权限的交互桌面，以独立测试文档操作。5090 验收前已有 `ProxyEnable=1` 和 `Meta Tunnel`，本机测试前后均相同。
 
 ### 3.2 【必须门店做】门店网络侧 TCP 10443 复测
@@ -140,7 +141,8 @@
 | 5090 到 TCP 10443 | 通过 | 正式门店若为不同网络，仍需现场复测 |
 | Codex 订阅桥接 | ⏸ 待做（可选） | 需业主 3 账号凭证 |
 | 5090 端到端验收（选框生图→CMYK→PowerClip→撤销） | 通过 | Nano Banana 3 生产请求及四段 `206` 下载 |
-| X4 终审与断网续传 | 待实测 | 需要 v14 保存路径、X4 终审机及可控闪断环境 |
+| Windows 受控断流续传 | 通过 | 64 MiB 合成数据，经回环 SOCKS5；生产线路闪断未测 |
+| X4 终审 | 待实测 | v15 样稿已重开检查；仍需 v14 保存路径及 X4 终审机 |
 
 ---
 
@@ -149,5 +151,5 @@
 1. 通读本文档 + [SPEC.md](SPEC.md) §2（铁律）与 §7（验收标准）。
 2. 验证 SSH 接入：`ssh -o BatchMode=yes aliyun-ecs 'echo ok'` 与 `ssh -o BatchMode=yes cdr-overseas 'echo ok'`。
 3. 跑一遍两个网关的测试确认代码健康：`gateway-cn/.venv/bin/python -m pytest tests/ -q`（27）与 `gateway-overseas/.venv/bin/python -m pytest tests/ -q`（14）。
-4. 按 §3.1 继续验收 X4 保存/打开和断网续传，另行确认门店网络与机型覆盖范围。
+4. 按 §3.1 继续验收 X4 保存/打开及生产线路实地闪断，另行确认门店网络与机型覆盖范围。
 5. 任何服务器改动前：复测内存、避让存量服务、密钥不进 git、改完跑测试再提交。
