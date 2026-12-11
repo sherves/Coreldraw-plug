@@ -14,6 +14,7 @@ Phase 2 按根目录 [PHASE2_UPGRADE_PLAN.md](PHASE2_UPGRADE_PLAN.md) 推进。�
 
 - **第一波界面：** 5090 的 `D:\cdr-prepress-phase2\portable-resize\cdr-desktop-companion.exe` 已通过 Release 构建；实测自由拖动、重开恢复位置、折叠/展开、拉宽到约 930 逻辑像素及吸附调色板避让。候选画廊、灯箱、历史与确认置入已接线；四张完整选图并实际置入仍待新版客户端复验。
 - **第一波网关：** `gateway-cn` 51 项、`gateway-overseas` 25 项测试通过。海外新版已部署，同机 Nano Banana 3 一次 `8:1` 四候选请求约 38 秒，四张各取 Range 均为 206。原 release 留于 `/opt/gateway-overseas/release-before-phase2-wave1`；代理、`x-ui`、`sub-hub` 未重启。国内 OSS 纯元数据代码通过测试，未配置生产执行环境。
+- **第二波上游实测：** 用 `240 × 160` 合成图通过生产海外网关验证 Nano Banana 3 净底、4K、低于 2K 源图自动跳升至 8K，三种输出的短边分别为 1664、3328、6656 像素（`3:2`）。透明素材输出 PNG 色型 6（RGBA）。国内执行器代码位于 [dreamina-oss-executor](dreamina-oss-executor/)，已离线验证 OSS SDK 签名、四张图及失败清理；尚无真实桶/权限/部署环境。
 
 ---
 
