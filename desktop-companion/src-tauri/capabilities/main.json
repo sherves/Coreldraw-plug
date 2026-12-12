@@ -1,12 +1,13 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "main",
-  "description": "Native controls used by the local companion header.",
+  "description": "Native controls, store settings, and candidate workflow used by the companion.",
   "windows": [
     "main"
   ],
   "permissions": [
     "core:window:allow-start-dragging",
+    "core:window:allow-start-resize-dragging",
     "core:window:allow-close",
     "allow-get-status",
     "allow-set-snap",
@@ -15,9 +16,13 @@
     "allow-connect-staff",
     "allow-disconnect-staff",
     "allow-inspect-frame",
-    "allow-generate-frame",
-    "allow-prepare-image",
-    "allow-place-image",
+    "allow-generate-candidates",
+    "allow-get-candidate-image",
+    "allow-place-candidate",
+    "allow-inspect-artwork-source",
+    "allow-generate-artwork",
+    "allow-get-artwork-image",
+    "allow-apply-artwork",
     "allow-discard-image",
     "allow-unlock-admin",
     "allow-save-admin",

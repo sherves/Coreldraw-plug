@@ -2,7 +2,7 @@ using System.Globalization;
 
 namespace WindowsCdrBridge;
 
-internal sealed class CdrComController(ColorCmykConverter colors) : IHostBridge
+internal sealed partial class CdrComController(ColorCmykConverter colors) : IHostBridge
 {
     // Numeric COM enum values from the CorelDRAW automation type library.
     private const int CdrMillimeter = 3;
@@ -19,6 +19,7 @@ internal sealed class CdrComController(ColorCmykConverter colors) : IHostBridge
     private const int CdrCenter = 9;
     private const int CdrTrue = -1;
     private const int ClrAssignBaselineProfile = 0;
+    private readonly Dictionary<object, string> documentIds = new(ReferenceEqualityComparer.Instance);
 
     private static readonly (string Name, double Ratio)[] AspectRatios =
     [
@@ -39,20 +40,35 @@ internal sealed class CdrComController(ColorCmykConverter colors) : IHostBridge
         string? referencePath = null;
         try
         {
-            // ExportBitmap writes a file. This group contains no changes to the document.
-            return InCommandGroup<InspectSelectionResult>(document, () =>
+            object? shape = count == 1 ? (object)selection.FirstShape : null;
+            string objectType = shape is null ? "mixed" : DescribeShape(shape);
+            string? shapeId = shape is null ? null : ShapeId(shape);
+            string documentId = GetDocumentId(document);
+            var bounds = ReadBoundsMm(document, (object)selection);
+            (int Width, int Height)? pixels = objectType == "bitmap"
+                ? ReadBitmapPixels((object)((dynamic)shape!).Bitmap) : null;
+            int? bitmapDpi = null;
+            if (pixels.HasValue)
             {
-                string objectType = count == 1 ? DescribeShape((object)selection.FirstShape) : "mixed";
-                var bounds = ReadBoundsMm(document, (object)selection);
-                string aspect = ClosestAspectRatio(bounds.Width, bounds.Height);
-                if (request.ExportReferencePng)
+                dynamic bitmap = ((dynamic)shape!).Bitmap;
+                bitmapDpi = Math.Min((int)bitmap.ResolutionX, (int)bitmap.ResolutionY);
+            }
+            if (request.ExportReferencePng)
+            {
+                referencePath = LocalFiles.CreateTemporaryPath("cdr-reference", ".png");
+                ExportSelectionPng(document, bounds, pixels is null ? null : shape, referencePath);
+                dynamic current = doc.SelectionRange;
+                if (!(bool)doc.Active || (int)current.Count != count ||
+                    (shapeId is not null && ShapeId((object)current.FirstShape) != shapeId))
                 {
-                    referencePath = Path.Combine(Path.GetTempPath(), $"cdr-reference-{Guid.NewGuid():N}.png");
-                    ExportSelectionPng(document, bounds, referencePath);
+                    throw new BridgeException(ErrorCode.NoSelection, "The selection changed during reference export.", "selection-changed");
                 }
+            }
 
-                return new(bounds.CenterX, bounds.CenterY, bounds.Width, bounds.Height, objectType, aspect, referencePath);
-            });
+            return new(bounds.CenterX, bounds.CenterY, bounds.Width, bounds.Height, objectType,
+                ClosestAspectRatio(bounds.Width, bounds.Height), referencePath, shapeId, documentId,
+                pixels?.Width, pixels?.Height,
+                pixels is { } size ? ClosestAspectRatio(size.Width, size.Height) : null, bitmapDpi);
         }
         catch
         {
@@ -75,13 +91,7 @@ internal sealed class CdrComController(ColorCmykConverter colors) : IHostBridge
 
         string powerClipId = ((int)containerShape.StaticID).ToString(CultureInfo.InvariantCulture);
         dynamic layer = containerShape.Layer;
-        dynamic importOptions = doc.Application.CreateStructImportOptions();
-        importOptions.LinkBitmapExternally = false;
-        // Preserve CMYK channel values already prepared by LittleCMS. This policy is scoped to this import.
-        dynamic colorPolicy = importOptions.ColorConversionOptions.ColorPolicy;
-        colorPolicy.ActionForCMYK = ClrAssignBaselineProfile;
-        colorPolicy.WarnOnMismatchedProfiles = false;
-        colorPolicy.WarnOnMissingProfiles = false;
+        dynamic importOptions = CreateImportOptions(document, cmyk: true);
 
         int previousShapeCount = 0;
         bool importAttempted = false;
@@ -142,12 +152,6 @@ internal sealed class CdrComController(ColorCmykConverter colors) : IHostBridge
                 doc.Undo();
         }
     }
-
-    public ImportTransparentWithCutlineResult ImportTransparentWithCutline(ImportTransparentWithCutlineRequest request) =>
-        throw BridgeException.NotImplementedInPhase1();
-
-    public ReplaceBitmapInPlaceResult ReplaceBitmapInPlace(ReplaceBitmapInPlaceRequest request) =>
-        throw BridgeException.NotImplementedInPhase1();
 
     public AssembleEditablePosterResult AssembleEditablePoster(AssembleEditablePosterRequest request) =>
         throw BridgeException.NotImplementedInPhase1();
@@ -245,20 +249,49 @@ internal sealed class CdrComController(ColorCmykConverter colors) : IHostBridge
         return AspectRatios.MinBy(candidate => Math.Abs(logRatio - Math.Log(candidate.Ratio))).Name;
     }
 
-    private static void ExportSelectionPng(object document, BoundsMm bounds, string path)
+    private static void ExportSelectionPng(object document, BoundsMm bounds, object? bitmapShape, string path)
     {
         dynamic doc = document;
         const int dpi = 150;
         const int maxEdge = 4096;
-        double pixelScale = Math.Min(dpi / 25.4, maxEdge / Math.Max(bounds.Width, bounds.Height));
-        int width = Math.Max(1, (int)Math.Round(bounds.Width * pixelScale));
-        int height = Math.Max(1, (int)Math.Round(bounds.Height * pixelScale));
-
-        dynamic filter = doc.ExportBitmap(path, CdrPng, CdrSelection, CdrRgbColorImage, width, height,
-            dpi, dpi, CdrNormalAntiAliasing, false, true);
-        filter.Finish();
-        if (!File.Exists(path) || new FileInfo(path).Length == 0)
-            throw new BridgeException(ErrorCode.InternalError, "CorelDRAW did not produce the reference PNG.");
+        const int maxBytes = 12 * 1024 * 1024;
+        double targetWidth = bounds.Width * (dpi / 25.4);
+        double targetHeight = bounds.Height * (dpi / 25.4);
+        if (bitmapShape is not null)
+        {
+            // Export untransformed pixels: the original shape retains its rotation on replacement.
+            dynamic bitmap = ((dynamic)bitmapShape).Bitmap;
+            bitmap.SaveAs(path, CdrPng, 0).Finish();
+            using var image = new ImageMagick.MagickImage(path);
+            if (Math.Max(image.Width, image.Height) <= maxEdge && new FileInfo(path).Length <= maxBytes)
+                return;
+            for (uint edge = maxEdge; edge >= 512; edge = edge * 3 / 4)
+            {
+                if (Math.Max(image.Width, image.Height) > edge)
+                    image.Resize(edge, edge);
+                image.Write(path, ImageMagick.MagickFormat.Png);
+                if (new FileInfo(path).Length is > 0 and <= maxBytes)
+                    return;
+            }
+            throw Unsupported("The bitmap reference exceeds the upload limit.");
+        }
+        double pixelScale = Math.Min(1, maxEdge / Math.Max(targetWidth, targetHeight));
+        for (int attempt = 0; attempt < 6; attempt++)
+        {
+            int width = Math.Max(1, (int)Math.Round(targetWidth * pixelScale));
+            int height = Math.Max(1, (int)Math.Round(targetHeight * pixelScale));
+            dynamic filter = doc.ExportBitmap(path, CdrPng, CdrSelection, CdrRgbColorImage, width, height,
+                dpi, dpi, CdrNormalAntiAliasing, false, true);
+            filter.Finish();
+            long bytes = new FileInfo(path).Length;
+            if (bytes is > 0 and <= maxBytes)
+                return;
+            if (bytes == 0)
+                break;
+            File.Delete(path);
+            pixelScale *= Math.Min(0.8, 0.9 * Math.Sqrt((double)maxBytes / bytes));
+        }
+        throw new BridgeException(ErrorCode.InternalError, "CorelDRAW did not produce a reference PNG within the upload limit.");
     }
 
     private static T InCommandGroup<T>(object document, Func<T> operation, Action? rollback = null)
@@ -299,7 +332,7 @@ internal sealed class CdrComController(ColorCmykConverter colors) : IHostBridge
                 }
                 catch (Exception exception)
                 {
-                    throw new BridgeException(ErrorCode.UndoTransactionFailed, "Could not undo the failed CorelDRAW import.", "rollback", exception);
+                    throw new BridgeException(ErrorCode.UndoTransactionFailed, "Could not roll back the failed CorelDRAW operation.", "rollback", exception);
                 }
             }
         }

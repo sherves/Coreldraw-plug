@@ -63,41 +63,41 @@ export function AdminLockModal({ onClose, onSave }: AdminLockModalProps) {
   return (
     <dialog ref={element} aria-labelledby="admin-heading"
       onCancel={event => { event.preventDefault(); if (!busy) onClose(); }}
-      className="m-auto w-[calc(100%-2rem)] max-w-sm rounded-xl border border-slate-700 bg-slate-900 p-4 text-slate-100 shadow-xl backdrop:bg-black/60">
-      <h2 id="admin-heading" className="text-base font-semibold">
+      className="admin-dialog">
+      <h2 id="admin-heading" className="dialog-title">
         {settings ? '订阅与印刷设置' : '管理员解锁'}
       </h2>
-      <form key={settings ? 'settings' : 'locked'} onSubmit={submit} className="mt-3 space-y-3">
+      <form key={settings ? 'settings' : 'locked'} onSubmit={submit} className="admin-form">
         {settings ? (
           <>
-            <label className="block space-y-1">
-              <span className="text-xs text-slate-300">国内订阅网关 · 本次会话覆盖</span>
+            <label className="option-field">
+              <span className="field-label">国内订阅网关 · 本次会话覆盖</span>
               <input name="bootstrapUrl" className="field" type="url" spellCheck={false}
                 defaultValue={settings.overrides.bootstrapUrl} maxLength={2048}
                 placeholder={settings.defaultBootstrapUrl || 'https://网关域名'} disabled={busy} />
-              <span className="block break-all text-xs text-slate-400">
+              <span className="field-hint wrap-address">
                 {settings.defaultBootstrapUrl ? `安装默认地址 ${settings.defaultBootstrapUrl}` : '安装时未配置默认地址'}
               </span>
-              <span className="block text-xs text-slate-400">
+              <span className="field-hint">
                 订阅路径 /api/v1/bootstrap。切换网关后须重新输入店员口令。
               </span>
             </label>
-            <label className="block space-y-1">
-              <span className="text-xs text-slate-300">CMYK ICC 文件 · 本次会话覆盖</span>
+            <label className="option-field">
+              <span className="field-label">CMYK ICC 文件 · 本次会话覆盖</span>
               <input name="iccPath" className="field" spellCheck={false} maxLength={1024}
                 defaultValue={settings.overrides.iccPath} placeholder="JapanColor2011Coated.icc"
                 disabled={busy} />
             </label>
           </>
         ) : (
-          <label className="block space-y-1">
-            <span className="text-xs text-slate-300">管理员密码</span>
+          <label className="option-field">
+            <span className="field-label">管理员密码</span>
             <input name="password" className="field" type="password" autoComplete="off"
               maxLength={512} autoFocus required disabled={busy} />
           </label>
         )}
-        {error && <p role="alert" className="text-xs text-rose-300">{error}</p>}
-        <div className="flex justify-end gap-2">
+        {error && <p role="alert" className="field-hint">{error}</p>}
+        <div className="dialog-actions">
           <button type="button" className="action" onClick={onClose} disabled={busy}>关闭</button>
           <button className="action primary" disabled={busy}>
             {busy ? '处理中…' : settings ? '应用并锁定' : '解锁'}

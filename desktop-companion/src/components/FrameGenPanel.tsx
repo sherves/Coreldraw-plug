@@ -1,117 +1,130 @@
 import type { FormEvent } from 'react';
-import type { Connection, Engine, Frame, JobStage, Mode } from '../ipc';
+import type { CandidateCount, Connection, Engine, Frame, Mode } from '../ipc';
 
 const number = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 2 });
+const wideRatios = ['1:4', '4:1', '1:8', '8:1'];
+
+const models = {
+  nanobanana: { label: 'Nano Banana 3', counts: [1, 2, 4], defaultCount: 1 },
+  jimeng: { label: '即梦', counts: [1, 4], defaultCount: 4, pending: '即梦生图尚未上线验证。' },
+  codex: { label: 'Codex 订阅', counts: [1, 4], defaultCount: 4, pending: 'Codex 订阅生图尚未上线验证。' },
+} satisfies Record<Engine, { label: string; counts: CandidateCount[]; defaultCount: CandidateCount; pending?: string }>;
+
+const styles = ['餐饮门头', '喜庆促销', '党建文化', '金属立体', '国潮底纹', '极简展板'];
+const promptLimit = 2000;
+
+export function modelDefaultCount(engine: Engine): CandidateCount {
+  return models[engine].defaultCount;
+}
+
+export function generationHint(connection: Connection, frame: Frame | null, mode: Mode, engine: Engine): string {
+  const model = models[engine];
+  if ('pending' in model) return model.pending;
+  if (connection === 'signedOut') return '请在设置中连接店员账号。';
+  if (connection === 'connecting') return '正在连接店员账号。';
+  if (connection === 'domesticOnly') return '等待云端连接恢复。';
+  if (mode === 'sign' && frame && !wideRatios.includes(frame.aspectRatio)) {
+    return '门头底纹需要 1:4、4:1、1:8 或 8:1 的图框。';
+  }
+  return '';
+}
+
+export function frameSize(frame: Frame): string {
+  return `${number.format(frame.widthMm)} × ${number.format(frame.heightMm)} mm`;
+}
+
+function Selection({ frame }: { frame: Frame | null }) {
+  if (!frame) {
+    return <div className="selection-strip"><span className="selection-icon" aria-hidden="true" />
+      <span>请在 CDR 中点选目标外框或图片</span>
+    </div>;
+  }
+
+  const ratio = frame.widthMm / frame.heightMm;
+  return (
+    <div className="selection-strip">
+      <span className="ratio-box" aria-hidden="true">
+        <span style={{ width: Math.max(3, Math.min(36, 16 * ratio)), height: Math.max(3, Math.min(16, 36 / ratio)) }} />
+      </span>
+      <span>{frame.objectType === 'rect_frame' ? '矩形框' : '曲线框'}</span>
+      <strong>{frameSize(frame)}</strong>
+      <span className="frame-ratio">{frame.aspectRatio}</span>
+    </div>
+  );
+}
 
 interface FrameGenPanelProps {
   connection: Connection;
   frame: Frame | null;
-  job: JobStage;
   busy: boolean;
   mode: Mode;
   engine: Engine;
+  count: CandidateCount;
   prompt: string;
   onMode: (mode: Mode) => void;
   onEngine: (engine: Engine) => void;
+  onCount: (count: CandidateCount) => void;
   onPrompt: (prompt: string) => void;
-  onInspect: () => void;
   onGenerate: () => void;
-  onPrepare: () => void;
-  onPlace: () => void;
-  onDiscard: () => void;
+  onCutout: () => void;
 }
 
 export function FrameGenPanel({
-  connection, frame, job, busy, mode, engine, prompt, onMode, onEngine, onPrompt, onInspect,
-  onGenerate, onPrepare, onPlace, onDiscard,
+  connection, frame, busy, mode, engine, count, prompt, onMode, onEngine, onCount, onPrompt, onGenerate, onCutout,
 }: FrameGenPanelProps) {
-  const widthRatio = frame?.aspectRatio;
-  const wide = widthRatio !== undefined && ['1:4', '4:1', '1:8', '8:1'].includes(widthRatio);
-  const overseas = engine === 'codex' || engine === 'nanobanana' || (engine === 'auto' && wide);
-  const needsWideFrame = mode === 'sign' && frame !== null && !wide;
-  const codexMismatch = engine === 'codex' && widthRatio !== undefined
-    && !['1:1', '3:2', '2:3'].includes(widthRatio);
-  const canGenerate = !busy && job === 'none' && frame !== null && prompt.trim().length > 0
-    && !needsWideFrame && !codexMismatch && (overseas ? connection === 'ready'
-      : connection === 'ready' || connection === 'domesticOnly');
+  const hint = generationHint(connection, frame, mode, engine);
+  const canGenerate = !busy && !hint && !!frame && !!prompt.trim();
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (canGenerate) onGenerate();
   }
 
-  const modes = [
-    { value: 'frame', label: '选框生图' },
-    { value: 'sign', label: '门头底纹' },
-  ] as const;
-
   return (
-    <form onSubmit={submit} className="space-y-3.5">
-      <div className="grid grid-cols-2 gap-1 rounded-lg border border-slate-800 bg-slate-950 p-1" role="group" aria-label="生成模式">
-        {modes.map(({ value, label }) => (
-          <button
-            key={value}
-            type="button"
-            aria-pressed={mode === value}
-            onClick={() => onMode(value)}
-            disabled={busy || job !== 'none'}
-            className={`rounded-md px-2 py-1.5 text-sm disabled:opacity-60 ${mode === value
-              ? 'bg-slate-800 font-semibold text-emerald-300' : 'text-slate-300 hover:bg-slate-900'}`}
-          >{label}</button>
-        ))}
+    <form className="generation-controls" onSubmit={submit} aria-label="生图设置">
+      <Selection frame={frame} />
+
+      <div className="mode-options" role="group" aria-label="生图模式">
+        <button type="button" aria-pressed={mode === 'frame'} onClick={() => onMode('frame')} disabled={busy}>框内底图</button>
+        <button type="button" aria-pressed={mode === 'sign'} onClick={() => onMode('sign')} disabled={busy}>门头底纹</button>
+        <button type="button" disabled={busy} onClick={onCutout}>透明素材 / 刀线</button>
       </div>
 
-      <div className="flex items-center gap-2 rounded-md border border-slate-800 bg-slate-900 px-3 py-2">
-        <div className="min-w-0 flex-1">
-          <div className="text-xs text-slate-400">CDR 选框</div>
-          <div className="mt-0.5 text-xs font-medium tabular-nums text-slate-100">
-            {frame ? `${number.format(frame.widthMm)} × ${number.format(frame.heightMm)} mm · ${frame.aspectRatio}` : '等待读取'}
+      <div className="prompt-heading">
+        <label htmlFor="frame-prompt">画面描述</label>
+        <span>{prompt.length} / {promptLimit}</span>
+      </div>
+      <div className="prompt-tags" role="group" aria-label="追加风格到画面描述">
+        {styles.map(style => {
+          const next = prompt.trimEnd() ? `${prompt.trimEnd()}，${style}` : style;
+          return <button className="prompt-tag" key={style} type="button" disabled={busy || next.length > promptLimit}
+            onClick={() => onPrompt(next)}>{style}</button>;
+        })}
+      </div>
+      <textarea id="frame-prompt" value={prompt} onChange={event => onPrompt(event.target.value)}
+        maxLength={promptLimit} className="field prompt" disabled={busy}
+        placeholder={mode === 'sign' ? '例如红金餐饮门头底纹，中间留出店名区域' : '例如暖白肌理底纹，右侧留白'} />
+
+      <div className="generation-options">
+        <label className="option-field">
+          <span>模型</span>
+          <select value={engine} onChange={event => onEngine(event.target.value as Engine)} className="field" disabled={busy}>
+            {Object.entries(models).map(([value, model]) =>
+              <option key={value} value={value}>{model.label}{'pending' in model ? ' · 待上线' : ''}</option>)}
+          </select>
+        </label>
+        <div className="option-field">
+          <span id="candidate-count-label">张数</span>
+          <div className="count-options" role="group" aria-labelledby="candidate-count-label">
+            {models[engine].counts.map(value => (
+              <button type="button" key={value} aria-pressed={count === value} onClick={() => onCount(value)}
+                disabled={busy} aria-label={`${value} 张`}>{value}</button>
+            ))}
           </div>
         </div>
-        <button type="button" className="action shrink-0 px-2! py-1! text-xs!" onClick={onInspect}
-          disabled={busy || job !== 'none'}>读取选框</button>
+        <button className="action generate-button" disabled={!canGenerate}>生成候选</button>
       </div>
-
-      <label className="block space-y-1">
-        <span className="text-xs font-medium text-slate-300">生图引擎</span>
-        <select value={engine} onChange={event => onEngine(event.target.value as Engine)}
-          className="field" disabled={busy || job !== 'none'}>
-          <option value="auto">{mode === 'sign' ? '自动 · Nano Banana 3' : '自动选择'}</option>
-          <option value="jimeng" disabled={mode === 'sign' || wide}>即梦</option>
-          <option value="codex" disabled={mode === 'sign' || wide}>ChatGPT / Codex</option>
-          <option value="nanobanana">Nano Banana 3</option>
-        </select>
-      </label>
-
-      <label className="block space-y-1">
-        <span className="text-xs font-medium text-slate-300">画面描述</span>
-        <textarea value={prompt} onChange={event => onPrompt(event.target.value)} maxLength={2000}
-          className="field min-h-20 resize-y" disabled={busy || job !== 'none'}
-          placeholder={mode === 'sign' ? '如红金餐饮门头底纹，留出店名区域' : '如暖白纹理背景，右侧留白'} />
-      </label>
-
-      {needsWideFrame && <p className="text-xs text-amber-200">请选择 1:4、4:1、1:8 或 8:1 的图框。</p>}
-      {codexMismatch && <p className="text-xs text-amber-200">Codex 支持 1:1、3:2、2:3。</p>}
-      {overseas && connection === 'domesticOnly' && <p className="text-xs text-amber-200">等待海外隧道恢复。</p>}
-
-      {job === 'none' && <button className="action primary w-full" disabled={!canGenerate}>生成并下载</button>}
-      {job !== 'none' && (
-        <div className="flex gap-2">
-          {job === 'download' && (
-            <button type="button" className="action primary flex-1" onClick={onPrepare} disabled={busy}>
-              继续下载和转换
-            </button>
-          )}
-          {job === 'ready' && (
-            <button type="button" className="action primary flex-1" onClick={onPlace} disabled={busy}>
-              确认置入选框
-            </button>
-          )}
-          <button type="button" className="action" onClick={onDiscard} disabled={busy}>
-            {job === 'uncertain' ? '已检查画布，关闭任务' : '放弃图像'}
-          </button>
-        </div>
-      )}
+      {hint && <p className="field-hint">{hint}</p>}
     </form>
   );
 }

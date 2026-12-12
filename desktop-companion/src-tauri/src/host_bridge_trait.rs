@@ -34,6 +34,18 @@ pub struct Selection {
     pub closest_aspect_ratio: String,
     #[serde(rename = "referencePngPath")]
     pub reference_png_path: Option<String>,
+    #[serde(default, rename = "shapeId")]
+    pub shape_id: Option<String>,
+    #[serde(default, rename = "documentId")]
+    pub document_id: Option<String>,
+    #[serde(default, rename = "pixelWidth")]
+    pub pixel_width: Option<u32>,
+    #[serde(default, rename = "pixelHeight")]
+    pub pixel_height: Option<u32>,
+    #[serde(default, rename = "bitmapAspectRatio")]
+    pub bitmap_aspect_ratio: Option<String>,
+    #[serde(default, rename = "bitmapDpi")]
+    pub bitmap_dpi: Option<i32>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -79,12 +91,29 @@ pub struct CutlineResult {
 pub struct ReplaceBitmapParams {
     pub old_bitmap_id: String,
     pub new_image_path: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub document_id: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReplaceBitmapResult {
     pub replaced: bool,
+    pub undo_group_id: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TraceBitmapParams {
+    pub image_path: String,
+    pub style: String,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TraceBitmapResult {
+    pub group_id: String,
+    pub curve_count: u32,
     pub undo_group_id: String,
 }
 
@@ -167,6 +196,10 @@ pub trait HostBridge: Send + Sync {
     }
 
     async fn replace_bitmap_inplace(&self, _: ReplaceBitmapParams) -> BridgeResult<ReplaceBitmapResult> {
+        Err(BridgeError::not_implemented())
+    }
+
+    async fn trace_clean_bitmap_to_vector(&self, _: TraceBitmapParams) -> BridgeResult<TraceBitmapResult> {
         Err(BridgeError::not_implemented())
     }
 
@@ -323,6 +356,18 @@ mod windows {
 
         async fn import_and_powerclip(&self, params: ImportPowerclipParams) -> BridgeResult<PowerclipResult> {
             self.rpc("import_and_powerclip", params).await
+        }
+
+        async fn import_transparent_with_cutline(&self, params: ImportCutlineParams) -> BridgeResult<CutlineResult> {
+            self.rpc("import_transparent_with_cutline", params).await
+        }
+
+        async fn replace_bitmap_inplace(&self, params: ReplaceBitmapParams) -> BridgeResult<ReplaceBitmapResult> {
+            self.rpc("replace_bitmap_inplace", params).await
+        }
+
+        async fn trace_clean_bitmap_to_vector(&self, params: TraceBitmapParams) -> BridgeResult<TraceBitmapResult> {
+            self.rpc("trace_clean_bitmap_to_vector", params).await
         }
     }
 }

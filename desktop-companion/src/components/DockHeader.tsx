@@ -1,70 +1,116 @@
+import { useRef } from 'react';
+import type { PointerEvent } from 'react';
 import type { Connection, Snap } from '../ipc';
 
-const connections: Record<Connection, { label: string; color: string }> = {
-  signedOut: { label: '未登录', color: 'bg-slate-500' },
-  connecting: { label: '正在连接', color: 'bg-amber-300' },
-  domesticOnly: { label: '国内通道 · 海外重连中', color: 'bg-amber-300' },
-  ready: { label: '隧道已连接', color: 'bg-emerald-400' },
+const connections: Record<Connection, { label: string; tone: string }> = {
+  signedOut: { label: '未登录', tone: 'idle' },
+  connecting: { label: '正在连接', tone: 'working' },
+  domesticOnly: { label: '云端重连中', tone: 'working' },
+  ready: { label: '云端就绪', tone: 'ready' },
 };
 
 const snapDescriptions: Record<Snap, string> = {
-  disabled: '启用 CDR 窗口吸附',
-  waiting: '吸附已启用，等待 CorelDRAW 窗口',
-  attached: '已跟随 CorelDRAW，点击关闭吸附',
-  unavailable: '当前平台不支持吸附',
+  disabled: '吸附到 CorelDRAW',
+  waiting: '等待 CorelDRAW 窗口，点击取消吸附',
+  attached: '正在跟随 CorelDRAW，点击取消吸附',
+  unavailable: '当前环境无法启用吸附',
 };
+
+export const collapseShortcut = 'Ctrl+Alt+K';
 
 interface DockHeaderProps {
   connection: Connection;
+  cdrVersion?: string | null;
   snap: Snap;
-  topmost: boolean;
   collapsed: boolean;
-  modalOpen: boolean;
+  settingsDisabled: boolean;
+  onDrag: (stillPressed: () => boolean) => void;
   onSnap: () => void;
-  onTopmost: () => void;
   onCollapse: () => void;
+  onSettings: () => void;
   onClose: () => void;
 }
 
 export function DockHeader({
-  connection, snap, topmost, collapsed, modalOpen, onSnap, onTopmost, onCollapse, onClose,
+  connection, cdrVersion, snap, collapsed, settingsDisabled, onDrag, onSnap, onCollapse, onSettings, onClose,
 }: DockHeaderProps) {
+  const press = useRef<{ id: number; x: number; y: number; dragging: boolean } | null>(null);
   const state = connections[connection];
-  const attached = snap === 'attached' || snap === 'waiting';
+  const pinned = snap === 'attached' || snap === 'waiting';
+  const version = cdrVersion?.trim();
+  const versionLabel = version && (/^(cdr|coreldraw)\b/i.test(version) ? version : `CDR ${version}`);
+
+  function pointerDown(event: PointerEvent<HTMLDivElement>) {
+    if (!event.isPrimary || event.button !== 0) return;
+    // Cancel compatibility mouse events so Tauri's own drag-region listener doesn't run as well.
+    event.preventDefault();
+    event.currentTarget.setPointerCapture(event.pointerId);
+    press.current = { id: event.pointerId, x: event.screenX, y: event.screenY, dragging: false };
+  }
+
+  function pointerMove(event: PointerEvent<HTMLDivElement>) {
+    const pointer = press.current;
+    if (!pointer || pointer.id !== event.pointerId || pointer.dragging) return;
+    if (!(event.buttons & 1)) {
+      press.current = null;
+      return;
+    }
+    if (Math.hypot(event.screenX - pointer.x, event.screenY - pointer.y) < 4) return;
+    pointer.dragging = true;
+    const grip = event.currentTarget;
+    onDrag(() => {
+      if (press.current !== pointer) return false;
+      press.current = null;
+      if (grip.hasPointerCapture(pointer.id)) grip.releasePointerCapture(pointer.id);
+      return true;
+    });
+  }
+
+  function endPress(event: PointerEvent<HTMLDivElement>) {
+    if (press.current?.id === event.pointerId) press.current = null;
+  }
+
+  if (collapsed) {
+    return (
+      <button type="button" className="collapsed-capsule" onClick={onCollapse}
+        aria-label="展开 CDR 印前伴侣" aria-expanded={false} aria-keyshortcuts="Control+Alt+K"
+        title={`展开伴侣（${collapseShortcut}）`}>
+        <span className={`status-dot ${state.tone}`} aria-hidden="true" />
+        <span>展开</span>
+        <span className="chevron" aria-hidden="true" />
+      </button>
+    );
+  }
 
   return (
-    <header className="flex h-14 shrink-0 items-center gap-2 border-b border-slate-800 bg-slate-900 px-3">
-      <div className="min-w-0 flex-1" data-tauri-drag-region>
-        <h1 className="text-xs font-semibold tracking-wide text-slate-100" data-tauri-drag-region>
-          CDR 印前伴侣
-        </h1>
-        <div className="mt-0.5 flex items-center gap-1.5 text-[11px] text-slate-300" data-tauri-drag-region>
-          <span aria-hidden="true" className={`size-1.5 shrink-0 rounded-full ${state.color}`} />
-          <span className="truncate" data-tauri-drag-region>{state.label}</span>
+    <header className="dock-header">
+      <div className="drag-grip" data-tauri-drag-region
+        onPointerDown={pointerDown} onPointerMove={pointerMove}
+        onPointerUp={endPress} onPointerCancel={endPress} onLostPointerCapture={endPress}
+        onMouseDownCapture={event => event.stopPropagation()}>
+        <h1>CDR 印前伴侣</h1>
+        <div className="cloud-status">
+          <span className={`status-dot ${state.tone}`} aria-hidden="true" />
+          <span>{state.label}</span>
+          {versionLabel && <span className="cdr-version" title={versionLabel}>{versionLabel}</span>}
         </div>
       </div>
-      <div className="flex gap-1">
-        <button
-          className={`action px-2! py-1! text-xs! ${attached ? 'border-emerald-600 text-emerald-200' : ''}`}
-          title={snapDescriptions[snap]}
-          aria-pressed={attached}
-          disabled={snap === 'unavailable'}
-          onClick={onSnap}
-        >吸附</button>
-        <button
-          className={`action px-2! py-1! text-xs! ${topmost ? 'border-emerald-600 text-emerald-200' : ''}`}
-          title={topmost ? '取消置顶' : '窗口置顶'}
-          aria-pressed={topmost}
-          onClick={onTopmost}
-        >置顶</button>
-        <button
-          className="action px-2! py-1! text-xs!"
-          aria-expanded={!collapsed}
-          aria-controls="workspace"
-          onClick={onCollapse}
-          disabled={modalOpen}
-        >{collapsed ? '展开' : '折叠'}</button>
-        <button className="action px-2! py-1! text-xs!" aria-label="关闭应用" onClick={onClose}>
+      <div className="window-tools">
+        <button type="button" className="action pin-button" title={snapDescriptions[snap]}
+          aria-pressed={pinned} disabled={snap === 'unavailable'} onClick={onSnap}>
+          <span className="pin-icon" aria-hidden="true" />吸附
+        </button>
+        <button type="button" className="icon-button" onClick={onCollapse} aria-label="折叠"
+          aria-expanded={true} aria-controls="workspace" aria-keyshortcuts="Control+Alt+K"
+          title={`折叠伴侣（${collapseShortcut}）`}>
+          <span className="chevron" aria-hidden="true" />
+        </button>
+        <button type="button" className="icon-button settings-button" onClick={onSettings}
+          aria-label="设置" aria-haspopup="dialog" title="设置" disabled={settingsDisabled}>
+          <span aria-hidden="true">⚙︎</span>
+        </button>
+        <button type="button" className="icon-button close-button" onClick={onClose}
+          aria-label="关闭伴侣" title="关闭伴侣">
           <span aria-hidden="true">×</span>
         </button>
       </div>

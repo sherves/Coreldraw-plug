@@ -25,6 +25,10 @@ impl Dock {
         SnapStatus::Unavailable
     }
 
+    pub fn cdr_version(&self) -> Option<String> {
+        None
+    }
+
     pub fn set_enabled(&self, _: bool) -> AppResult<SnapStatus> {
         Err(AppError::new("CorelDRAW 窗口吸附当前仅支持 Windows。"))
     }
@@ -36,9 +40,9 @@ mod win32 {
     use std::{
         mem::{size_of, zeroed},
         ptr,
-        sync::{atomic::{AtomicBool, Ordering}, Arc},
+        sync::{atomic::{AtomicBool, AtomicU16, Ordering}, Arc},
         thread,
-        time::Duration,
+        time::{Duration, Instant},
     };
     use windows_sys::Win32::{
         Foundation::{CloseHandle, BOOL, HWND, LPARAM, RECT},
@@ -51,7 +55,7 @@ mod win32 {
             HiDpi::{GetDpiForWindow, SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2},
             WindowsAndMessaging::{
                 EnumWindows, GetAncestor, GetForegroundWindow, GetWindow, GetWindowLongW,
-                GetWindowRect, GetWindowTextLengthW, GetWindowThreadProcessId, IsIconic,
+                GetWindowRect, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic,
                 IsWindow, IsWindowVisible, SetWindowPos, GA_ROOT, GW_OWNER, GWL_EXSTYLE,
                 SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER,
                 WS_EX_TOOLWINDOW,
@@ -63,6 +67,7 @@ mod win32 {
         enabled: AtomicBool,
         attached: AtomicBool,
         stop: AtomicBool,
+        version: AtomicU16,
     }
 
     pub struct Dock(Arc<Flags>);
@@ -71,15 +76,23 @@ mod win32 {
         pub fn new(window: &WebviewWindow) -> AppResult<Self> {
             let hwnd = window.hwnd().map_err(|_| AppError::new("无法获取伴侣窗口句柄。"))?.0 as isize;
             let flags = Arc::new(Flags {
-                enabled: AtomicBool::new(true),
+                enabled: AtomicBool::new(false),
                 attached: AtomicBool::new(false),
                 stop: AtomicBool::new(false),
+                version: AtomicU16::new(0),
             });
             let listener = Arc::clone(&flags);
             thread::Builder::new().name("cdr-window-snap".into())
                 .spawn(move || track(hwnd, &listener))
                 .map_err(|_| AppError::new("无法启动 CorelDRAW 窗口跟随。"))?;
             Ok(Self(flags))
+        }
+
+        pub fn cdr_version(&self) -> Option<String> {
+            match self.0.version.load(Ordering::Relaxed) {
+                0 => None,
+                year => Some(format!("CDR {year}")),
+            }
         }
 
         pub fn status(&self) -> SnapStatus {
@@ -110,9 +123,12 @@ mod win32 {
     fn track(companion: isize, flags: &Flags) {
         let companion = companion as HWND;
         let mut target = ptr::null_mut();
+        let mut version_check = Instant::now();
         unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
         while !flags.stop.load(Ordering::Relaxed) && unsafe { IsWindow(companion) } != 0 {
-            if flags.enabled.load(Ordering::Relaxed) {
+            let enabled = flags.enabled.load(Ordering::Relaxed);
+            let check_version = Instant::now() >= version_check;
+            if enabled || check_version {
                 let foreground = unsafe { GetAncestor(GetForegroundWindow(), GA_ROOT) };
                 if foreground != target && foreground != companion && is_cdr_main(foreground) {
                     target = foreground;
@@ -121,11 +137,29 @@ mod win32 {
                     target = ptr::null_mut();
                     unsafe { EnumWindows(Some(pick_cdr), ptr::from_mut(&mut target) as LPARAM) };
                 }
-                let attached = !target.is_null() && follow(companion, target, flags);
-                flags.attached.store(attached, Ordering::Relaxed);
+                if check_version {
+                    flags.version.store(cdr_year(target), Ordering::Relaxed);
+                    version_check = Instant::now() + Duration::from_secs(1);
+                }
+                if enabled {
+                    let attached = !target.is_null() && follow(companion, target, flags);
+                    flags.attached.store(attached, Ordering::Relaxed);
+                }
             }
             thread::sleep(Duration::from_millis(175));
         }
+    }
+
+    fn cdr_year(hwnd: HWND) -> u16 {
+        if hwnd.is_null() {
+            return 0;
+        }
+        let mut text = [0u16; 64];
+        let len = unsafe { GetWindowTextW(hwnd, text.as_mut_ptr(), text.len() as i32) };
+        let title = String::from_utf16_lossy(&text[..len.max(0) as usize]);
+        title.strip_prefix("CorelDRAW ").and_then(|rest| rest.get(..4))
+            .and_then(|prefix| prefix.parse().ok()).filter(|year| (2020..=2022).contains(year))
+            .unwrap_or(0)
     }
 
     unsafe extern "system" fn pick_cdr(hwnd: HWND, param: LPARAM) -> BOOL {
@@ -161,7 +195,7 @@ mod win32 {
         }
         let name = String::from_utf16_lossy(&image[..length as usize]);
         let corel = name.rsplit('\\').next().is_some_and(|name| name.eq_ignore_ascii_case("CorelDRW.exe"));
-        if !corel {
+        if !corel || cdr_year(hwnd) == 0 {
             return false;
         }
         let mut cloaked = 0u32;
@@ -195,10 +229,12 @@ mod win32 {
         let height = bounds.bottom - bounds.top;
         let work = info.rcWork;
         let dpi = unsafe { GetDpiForWindow(target) }.max(96) as i32;
-        let gap = 8 * dpi / 96;
-        let right_limit = (work.right - width).max(work.left);
+        let palette = 52 * dpi / 96;
         let bottom_limit = (work.bottom - height).max(work.top);
-        let x = (frame.right + gap).clamp(work.left, right_limit);
+        let x = (frame.right.min(work.right) - palette - width).max(work.left);
+        if x + width > frame.right - palette {
+            return false;
+        }
         let y = frame.top.clamp(work.top, bottom_limit);
         if !flags.enabled.load(Ordering::Relaxed) {
             return false;

@@ -114,6 +114,9 @@ pub async fn download_overseas(
     drop(output);
     let complete = directory.join("image.bin");
     fs::rename(staged, &complete).await.map_err(disk_error)?;
+    for index in 0..WORKERS {
+        let _ = fs::remove_file(directory.join(format!("range-{index}.part"))).await;
+    }
     Ok(complete)
 }
 
@@ -201,14 +204,32 @@ pub fn approved_cdn(url: &Url) -> bool {
 }
 
 pub async fn download_domestic(client: &Client, url: &Url, directory: &Path) -> AppResult<PathBuf> {
-    const FAILURE: &str = "无法下载即梦 CDN 图像。";
-    if !approved_cdn(url) {
+    download_direct(client, url, directory, approved_cdn).await
+}
+
+pub fn approved_jimeng_oss(url: &Url) -> bool {
+    let Some(bucket_host) = option_env!("CDR_JIMENG_OSS_HOST") else { return false };
+    let Some((bucket, endpoint)) = bucket_host.split_once('.') else { return false };
+    let Some(region) = endpoint.strip_prefix("oss-cn-").and_then(|host| host.strip_suffix(".aliyuncs.com"))
+        else { return false };
+    !bucket.is_empty() && !region.is_empty() && !region.ends_with("-internal")
+        && url.scheme() == "https" && url.host_str() == Some(bucket_host)
+        && url.username().is_empty() && url.password().is_none() && url.port_or_known_default() == Some(443)
+        && !url.path().trim_matches('/').is_empty() && url.query().is_some_and(|query| !query.is_empty())
+        && url.fragment().is_none()
+}
+
+pub async fn download_direct(
+    client: &Client, url: &Url, directory: &Path, approved: fn(&Url) -> bool,
+) -> AppResult<PathBuf> {
+    const FAILURE: &str = "无法从已配置的来源下载即梦图像。";
+    if !approved(url) {
         return Err(AppError::new(FAILURE));
     }
     let mut response = client.get(url.clone()).header(ACCEPT_ENCODING, "identity")
         .send().await.map_err(|_| AppError::new(FAILURE))?;
     if response.status() != StatusCode::OK
-        || !approved_cdn(response.url())
+        || !approved(response.url())
         || !media(&response).is_some_and(supported_media)
         || !identity_encoding(&response)
         || response.content_length().is_some_and(|length| length > MAX_IMAGE_BYTES)
@@ -222,7 +243,7 @@ pub async fn download_domestic(client: &Client, url: &Url, directory: &Path) -> 
     while let Some(chunk) = response.chunk().await.map_err(|_| AppError::new(FAILURE))? {
         length += chunk.len() as u64;
         if length > MAX_IMAGE_BYTES {
-            return Err(AppError::new("即梦 CDN 图像超出本地大小上限。"));
+            return Err(AppError::new("即梦图像超出本地大小上限。"));
         }
         output.write_all(&chunk).await.map_err(disk_error)?;
     }

@@ -9,15 +9,20 @@ mod tunnel_daemon;
 mod window_snap;
 mod workflow;
 
-use std::{fmt, time::Duration};
+use std::{
+    fmt, fs, io::Read, path::PathBuf, sync::Mutex as WindowMutex, time::Duration,
+};
 
 use credentials::AdminLock;
 use host_bridge_trait::{BridgeError, HostBridge, PowerclipResult};
-use serde::Serialize;
-use tauri::{path::BaseDirectory, LogicalSize, Manager, State, WebviewWindow};
+use serde::{Deserialize, Serialize};
+use tauri::{
+    ipc::Response, path::BaseDirectory, LogicalSize, Manager, PhysicalPosition, State, WebviewWindow,
+    WindowEvent,
+};
 use tokio::sync::{watch, Mutex};
 use window_snap::{Dock, SnapStatus};
-use workflow::{Connection, Engine, Frame, Mode, Overrides, Status, Workflow};
+use workflow::{ArtworkResult, ArtworkSource, ArtworkTask, Candidate, Connection, Engine, Frame, Mode, Overrides, Status, Workflow};
 use zeroize::Zeroizing;
 
 pub type AppResult<T> = Result<T, AppError>;
@@ -71,7 +76,69 @@ struct AppState {
     host: Box<dyn HostBridge>,
     admin: Mutex<AdminLock>,
     dock: Dock,
+    layout: WindowMutex<WindowLayout>,
     status: watch::Sender<Status>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct FreeWindowBounds {
+    x: i32,
+    y: i32,
+    width: f64,
+    height: f64,
+}
+
+struct WindowLayout {
+    path: PathBuf,
+    free: Option<FreeWindowBounds>,
+    expanded_size: Option<LogicalSize<f64>>,
+}
+
+impl WindowLayout {
+    fn load(path: PathBuf) -> Self {
+        let free = fs::File::open(&path).ok()
+            .and_then(|file| serde_json::from_reader(file.take(4096)).ok());
+        Self { path, free, expanded_size: None }
+    }
+
+    fn remember(&mut self, window: &WebviewWindow) -> tauri::Result<()> {
+        if self.expanded_size.is_none() && !window.is_maximized()? && !window.is_minimized()? {
+            let position = window.outer_position()?;
+            let size = window.inner_size()?.to_logical::<f64>(window.scale_factor()?);
+            self.free = Some(FreeWindowBounds {
+                x: position.x, y: position.y, width: size.width, height: size.height,
+            });
+        }
+        Ok(())
+    }
+
+    fn restore(&self, window: &WebviewWindow) -> tauri::Result<()> {
+        let Some(bounds) = &self.free else { return Ok(()) };
+        for monitor in window.available_monitors()? {
+            let position = monitor.position();
+            let size = monitor.size();
+            let x = i64::from(bounds.x) - i64::from(position.x);
+            let y = i64::from(bounds.y) - i64::from(position.y);
+            if x >= 0 && y >= 0 && x + 120 < i64::from(size.width) && y + 48 < i64::from(size.height) {
+                window.set_position(PhysicalPosition::new(bounds.x, bounds.y))?;
+                let scale = monitor.scale_factor();
+                let width = bounds.width.clamp(360.0, (f64::from(size.width) / scale).max(360.0));
+                let height = bounds.height.clamp(560.0, (f64::from(size.height) / scale).max(560.0));
+                window.set_size(LogicalSize::new(width, height))?;
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    fn save(&self) -> std::io::Result<()> {
+        let (Some(bounds), Some(parent)) = (&self.free, self.path.parent()) else { return Ok(()) };
+        fs::create_dir_all(parent)?;
+        let mut temp = tempfile::NamedTempFile::new_in(parent)?;
+        serde_json::to_writer(temp.as_file_mut(), bounds)?;
+        temp.persist(&self.path)?;
+        Ok(())
+    }
 }
 
 #[derive(Serialize)]
@@ -79,6 +146,8 @@ struct AppStatus {
     #[serde(flatten)]
     status: Status,
     snap: SnapStatus,
+    #[serde(rename = "cdrVersion")]
+    cdr_version: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -92,12 +161,23 @@ struct AdminSettings {
 #[tauri::command]
 fn get_status(state: State<'_, AppState>) -> AppStatus {
     let status = *state.status.borrow();
-    AppStatus { status, snap: state.dock.status() }
+    AppStatus { status, snap: state.dock.status(), cdr_version: state.dock.cdr_version() }
 }
 
 #[tauri::command]
-fn set_snap(state: State<'_, AppState>, enabled: bool) -> AppResult<SnapStatus> {
-    state.dock.set_enabled(enabled)
+fn set_snap(
+    state: State<'_, AppState>, window: WebviewWindow, enabled: bool, restore_position: Option<bool>,
+) -> AppResult<SnapStatus> {
+    let layout = &mut *state.layout.lock().map_err(|_| AppError::new("无法读取伴侣窗口位置。"))?;
+    let was_pinned = matches!(state.dock.status(), SnapStatus::Attached | SnapStatus::Waiting);
+    if enabled && !was_pinned {
+        let _ = layout.remember(&window);
+    }
+    let status = state.dock.set_enabled(enabled)?;
+    if !enabled && was_pinned && restore_position.unwrap_or(false) && layout.expanded_size.is_none() {
+        let _ = layout.restore(&window);
+    }
+    Ok(status)
 }
 
 #[tauri::command]
@@ -106,9 +186,33 @@ fn set_topmost(window: WebviewWindow, enabled: bool) -> AppResult<()> {
 }
 
 #[tauri::command]
-fn set_collapsed(window: WebviewWindow, collapsed: bool) -> AppResult<()> {
-    let height = if collapsed { 56.0 } else { 660.0 };
-    window.set_size(LogicalSize::new(368.0, height)).map_err(|_| AppError::new("无法调整伴侣窗口。"))
+fn set_collapsed(state: State<'_, AppState>, window: WebviewWindow, collapsed: bool) -> AppResult<()> {
+    let failed = |_| AppError::new("无法调整伴侣窗口。");
+    let mut layout = state.layout.lock().map_err(|_| AppError::new("无法读取伴侣窗口尺寸。"))?;
+    let minimum = LogicalSize::new(360.0, 560.0);
+    if collapsed && layout.expanded_size.is_none() {
+        if matches!(state.dock.status(), SnapStatus::Disabled | SnapStatus::Unavailable) {
+            let _ = layout.remember(&window);
+        }
+        let scale = window.scale_factor().map_err(failed)?;
+        let size = window.inner_size().map_err(failed)?.to_logical::<f64>(scale);
+        let capsule = LogicalSize::new(36.0, 120.0);
+        window.set_min_size(Some(capsule)).map_err(failed)?;
+        if let Err(error) = window.set_size(capsule).and_then(|_| window.set_resizable(false)) {
+            let _ = window.set_min_size(Some(minimum));
+            let _ = window.set_size(size);
+            return Err(failed(error));
+        }
+        layout.expanded_size = Some(size);
+    } else if !collapsed {
+        if let Some(size) = layout.expanded_size {
+            window.set_resizable(true).map_err(failed)?;
+            window.set_min_size(Some(minimum)).map_err(failed)?;
+            window.set_size(size).map_err(failed)?;
+            layout.expanded_size = None;
+        }
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -136,27 +240,51 @@ async fn inspect_frame(state: State<'_, AppState>) -> AppResult<Frame> {
 }
 
 #[tauri::command]
-async fn generate_frame(
-    state: State<'_, AppState>, mode: Mode, engine: Engine, prompt: String,
-) -> AppResult<Frame> {
+async fn generate_candidates(
+    state: State<'_, AppState>, mode: Mode, engine: Engine, prompt: String, count: usize,
+) -> AppResult<Vec<Candidate>> {
     let mut workflow = state.workflow.lock().await;
-    let result = workflow.generate(state.host.as_ref(), mode, engine, prompt).await;
+    let result = workflow.generate(state.host.as_ref(), mode, engine, prompt, count).await;
     state.status.send_replace(workflow.snapshot());
     result
 }
 
 #[tauri::command]
-async fn prepare_image(state: State<'_, AppState>) -> AppResult<()> {
+async fn get_candidate_image(state: State<'_, AppState>, id: String) -> AppResult<Response> {
+    let workflow = state.workflow.lock().await;
+    Ok(Response::new(workflow.candidate_image(&id).await?))
+}
+
+#[tauri::command]
+async fn place_candidate(state: State<'_, AppState>, id: String) -> AppResult<PowerclipResult> {
     let mut workflow = state.workflow.lock().await;
-    let result = workflow.prepare().await;
+    let result = workflow.place(state.host.as_ref(), &id).await;
     state.status.send_replace(workflow.snapshot());
     result
 }
 
 #[tauri::command]
-async fn place_image(state: State<'_, AppState>) -> AppResult<PowerclipResult> {
+async fn inspect_artwork_source(state: State<'_, AppState>) -> AppResult<ArtworkSource> {
+    let _workflow = state.workflow.lock().await;
+    workflow::inspect_source(state.host.as_ref()).await
+}
+
+#[tauri::command]
+async fn generate_artwork(state: State<'_, AppState>, task: ArtworkTask) -> AppResult<ArtworkResult> {
     let mut workflow = state.workflow.lock().await;
-    let result = workflow.place(state.host.as_ref()).await;
+    workflow.generate_artwork(state.host.as_ref(), task).await
+}
+
+#[tauri::command]
+async fn get_artwork_image(state: State<'_, AppState>, id: String, reference: bool) -> AppResult<Response> {
+    let workflow = state.workflow.lock().await;
+    Ok(Response::new(workflow.artwork_image(&id, reference).await?))
+}
+
+#[tauri::command]
+async fn apply_artwork(state: State<'_, AppState>, id: String) -> AppResult<serde_json::Value> {
+    let mut workflow = state.workflow.lock().await;
+    let result = workflow.apply_artwork(state.host.as_ref(), &id).await;
     state.status.send_replace(workflow.snapshot());
     result
 }
@@ -221,12 +349,28 @@ fn main() {
 
             let workflow = Workflow::new(data.clone(), binaries.join("xray.exe"), default_icc)?;
             let (status, _) = watch::channel(workflow.snapshot());
+            let layout = WindowLayout::load(data.join("window-layout.json"));
+            let _ = layout.restore(&window);
             app.manage(AppState {
                 workflow: Mutex::new(workflow),
                 admin: Mutex::new(AdminLock::new(binaries.join("admin.argon2id"))),
                 host,
                 dock: Dock::new(&window)?,
+                layout: WindowMutex::new(layout),
                 status,
+            });
+            let closing_window = window.clone();
+            window.on_window_event(move |event| {
+                if !matches!(event, WindowEvent::CloseRequested { .. }) {
+                    return;
+                }
+                let state = closing_window.state::<AppState>();
+                if let Ok(mut layout) = state.layout.lock() {
+                    if matches!(state.dock.status(), SnapStatus::Disabled | SnapStatus::Unavailable) {
+                        let _ = layout.remember(&closing_window);
+                    }
+                    let _ = layout.save();
+                };
             });
 
             let app_handle = app.handle().clone();
@@ -244,7 +388,8 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             get_status, set_snap, set_topmost, set_collapsed, connect_staff, disconnect_staff,
-            inspect_frame, generate_frame, prepare_image, place_image, discard_image,
+            inspect_frame, generate_candidates, get_candidate_image, place_candidate, discard_image,
+            inspect_artwork_source, generate_artwork, get_artwork_image, apply_artwork,
             unlock_admin, save_admin, lock_admin,
         ])
         .run(tauri::generate_context!())

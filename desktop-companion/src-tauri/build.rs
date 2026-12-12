@@ -1,5 +1,6 @@
 fn main() {
     println!("cargo:rerun-if-env-changed=CDR_BOOTSTRAP_URL");
+    println!("cargo:rerun-if-env-changed=CDR_JIMENG_OSS_HOST");
     let commands = tauri_build::AppManifest::new().commands(&[
         "get_status",
         "set_snap",
@@ -8,9 +9,13 @@ fn main() {
         "connect_staff",
         "disconnect_staff",
         "inspect_frame",
-        "generate_frame",
-        "prepare_image",
-        "place_image",
+        "generate_candidates",
+        "get_candidate_image",
+        "place_candidate",
+        "inspect_artwork_source",
+        "generate_artwork",
+        "get_artwork_image",
+        "apply_artwork",
         "discard_image",
         "unlock_admin",
         "save_admin",

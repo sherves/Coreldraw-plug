@@ -118,6 +118,7 @@ internal static class Program
         "import_and_powerclip" => bridge.ImportAndPowerClip(ReadParams<ImportAndPowerClipRequest>(parameters)),
         "import_transparent_with_cutline" => bridge.ImportTransparentWithCutline(ReadParams<ImportTransparentWithCutlineRequest>(parameters)),
         "replace_bitmap_inplace" => bridge.ReplaceBitmapInPlace(ReadParams<ReplaceBitmapInPlaceRequest>(parameters)),
+        "trace_clean_bitmap_to_vector" => bridge.TraceCleanBitmapToVector(ReadParams<TraceCleanBitmapRequest>(parameters)),
         "assemble_editable_poster" => bridge.AssembleEditablePoster(ReadParams<AssembleEditablePosterRequest>(parameters)),
         _ => throw new BridgeException(ErrorCode.MethodNotFound, "Unknown JSON-RPC method."),
     };

@@ -1,6 +1,7 @@
 use std::{borrow::Cow, fs::File, io::{BufWriter, Read, Write}, path::Path};
 
-use image::{ImageFormat, ImageReader, Limits};
+use base64::{engine::general_purpose::STANDARD, Engine as _};
+use image::{codecs::jpeg::JpegEncoder, DynamicImage, ImageFormat, ImageReader, Limits};
 use lcms2::{Flags, Intent, PixelFormat, Profile, Transform};
 use tiff::{encoder::{colortype::CMYK8, TiffEncoder, TiffValue}, tags::{Tag, Type}};
 
@@ -50,11 +51,8 @@ pub fn validate_icc(path: &Path) -> AppResult<()> {
     Ok(())
 }
 
-pub fn write_cmyk_tiff(source: &Path, destination: &Path, icc: &Path) -> AppResult<()> {
+fn read_image(source: &Path) -> AppResult<DynamicImage> {
     const DECODE_FAILED: &str = "图像无法解码或尺寸超出 8192 像素。";
-    const TIFF_FAILED: &str = "无法写入本地 CMYK TIFF。";
-    let (profile_bytes, profile) = read_profile(icc)?;
-    let transform = print_transform(&profile)?;
     let mut reader = ImageReader::open(source).and_then(ImageReader::with_guessed_format)
         .map_err(|_| AppError::new(DECODE_FAILED))?;
     if !matches!(reader.format(), Some(ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::WebP)) {
@@ -64,7 +62,39 @@ pub fn write_cmyk_tiff(source: &Path, destination: &Path, icc: &Path) -> AppResu
     limits.max_image_width = Some(MAX_EDGE);
     limits.max_image_height = Some(MAX_EDGE);
     reader.limits(limits);
-    let rgba = reader.decode().map_err(|_| AppError::new(DECODE_FAILED))?.into_rgba8();
+    reader.decode().map_err(|_| AppError::new(DECODE_FAILED))
+}
+
+pub fn candidate_preview(source: &Path) -> AppResult<String> {
+    let preview = read_image(source)?.thumbnail(768, 768).into_rgb8();
+    let mut jpeg = Vec::new();
+    JpegEncoder::new_with_quality(&mut jpeg, 86).encode_image(&preview)
+        .map_err(|_| AppError::new("无法生成本地预览图。"))?;
+    Ok(format!("data:image/jpeg;base64,{}", STANDARD.encode(jpeg)))
+}
+
+pub fn transparent_preview(source: &Path) -> AppResult<String> {
+    let image = read_image(source)?.into_rgba8();
+    let alpha = image.as_raw().chunks_exact(4).map(|pixel| pixel[3]);
+    if !alpha.clone().any(|channel| channel == 0) || !alpha.clone().any(|channel| channel >= 128) {
+        return Err(AppError::new("云端没有返回带透明背景和实体前景的图片。"));
+    }
+    let mut buffer = std::io::Cursor::new(Vec::new());
+    DynamicImage::ImageRgba8(image).thumbnail(768, 768).write_to(&mut buffer, ImageFormat::Png)
+        .map_err(|_| AppError::new("无法生成透明图预览。"))?;
+    Ok(format!("data:image/png;base64,{}", STANDARD.encode(buffer.into_inner())))
+}
+
+pub fn write_reference_png(source: &Path, destination: &Path) -> AppResult<()> {
+    read_image(source)?.save_with_format(destination, ImageFormat::Png)
+        .map_err(|_| AppError::new("无法保存本地 PNG。"))
+}
+
+pub fn write_cmyk_tiff(source: &Path, destination: &Path, icc: &Path) -> AppResult<()> {
+    const TIFF_FAILED: &str = "无法写入本地 CMYK TIFF。";
+    let (profile_bytes, profile) = read_profile(icc)?;
+    let transform = print_transform(&profile)?;
+    let rgba = read_image(source)?.into_rgba8();
     let (width, height) = rgba.dimensions();
 
     let mut output = BufWriter::new(File::create(destination).map_err(|_| AppError::new(TIFF_FAILED))?);
