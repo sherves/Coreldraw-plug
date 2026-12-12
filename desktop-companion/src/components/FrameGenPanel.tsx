@@ -6,8 +6,8 @@ const wideRatios = ['1:4', '4:1', '1:8', '8:1'];
 
 const models = {
   nanobanana: { label: 'Nano Banana 3', counts: [1, 2, 4], defaultCount: 1 },
-  jimeng: { label: '即梦', counts: [1, 4], defaultCount: 4, pending: '即梦生图尚未上线验证。' },
-  codex: { label: 'Codex 订阅', counts: [1, 4], defaultCount: 4, pending: 'Codex 订阅生图尚未上线验证。' },
+  jimeng: { label: '即梦', counts: [1, 4], defaultCount: 4, pending: '即梦生图服务尚未部署。' },
+  codex: { label: 'Codex 订阅', counts: [1, 4], defaultCount: 4, pending: 'Codex 订阅桥接尚未部署。' },
 } satisfies Record<Engine, { label: string; counts: CandidateCount[]; defaultCount: CandidateCount; pending?: string }>;
 
 const styles = ['餐饮门头', '喜庆促销', '党建文化', '金属立体', '国潮底纹', '极简展板'];
@@ -57,6 +57,7 @@ interface FrameGenPanelProps {
   connection: Connection;
   frame: Frame | null;
   busy: boolean;
+  retry: boolean;
   mode: Mode;
   engine: Engine;
   count: CandidateCount;
@@ -70,7 +71,7 @@ interface FrameGenPanelProps {
 }
 
 export function FrameGenPanel({
-  connection, frame, busy, mode, engine, count, prompt, onMode, onEngine, onCount, onPrompt, onGenerate, onCutout,
+  connection, frame, busy, retry, mode, engine, count, prompt, onMode, onEngine, onCount, onPrompt, onGenerate, onCutout,
 }: FrameGenPanelProps) {
   const hint = generationHint(connection, frame, mode, engine);
   const canGenerate = !busy && !hint && !!frame && !!prompt.trim();
@@ -110,7 +111,9 @@ export function FrameGenPanel({
           <span>模型</span>
           <select value={engine} onChange={event => onEngine(event.target.value as Engine)} className="field" disabled={busy}>
             {Object.entries(models).map(([value, model]) =>
-              <option key={value} value={value}>{model.label}{'pending' in model ? ' · 待上线' : ''}</option>)}
+              <option key={value} value={value} disabled={'pending' in model}>
+                {model.label}{'pending' in model ? ' · 不可用（未部署）' : ''}
+              </option>)}
           </select>
         </label>
         <div className="option-field">
@@ -122,8 +125,10 @@ export function FrameGenPanel({
             ))}
           </div>
         </div>
-        <button className="action generate-button" disabled={!canGenerate}>生成候选</button>
+        <button className="action generate-button" disabled={!canGenerate}
+          aria-describedby={retry ? 'frame-retry-cost' : undefined}>{retry ? '确认重试' : '生成候选'}</button>
       </div>
+      {retry && <p id="frame-retry-cost" className="field-hint">上次任务可能已计费。重试可能发起新的付费生成。</p>}
       {hint && <p className="field-hint">{hint}</p>}
     </form>
   );

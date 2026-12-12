@@ -1,9 +1,9 @@
-use std::{collections::VecDeque, path::PathBuf, time::Duration};
+use std::{collections::VecDeque, path::PathBuf, sync::Arc, time::Duration};
 
-use reqwest::{redirect, Client, StatusCode, Url};
+use reqwest::{redirect, Client, RequestBuilder, Response, StatusCode, Url};
 use serde::{Deserialize, Serialize};
 use tempfile::TempDir;
-use tokio::time::Instant;
+use tokio::{task::JoinHandle, time::Instant};
 use zeroize::Zeroizing;
 
 use crate::{
@@ -11,7 +11,8 @@ use crate::{
     host_bridge_trait::{HostBridge, ImportPowerclipParams, InspectSelectionParams, ObjectType, PowerclipResult},
     prepress::{candidate_preview, validate_icc, write_cmyk_tiff},
     range_downloader::{
-        approved_cdn, approved_jimeng_oss, download_direct, download_domestic, download_overseas, RemoteImage,
+        approved_cdn, approved_jimeng_oss, download_domestic, download_jimeng_oss, download_overseas,
+        RemoteImage,
     },
     tunnel_daemon::{
         bootstrap_origin, bounded_json, fetch_subscription, http_builder, valid_staff_token, Tunnel,
@@ -21,7 +22,8 @@ use crate::{
 };
 
 mod artwork;
-pub use artwork::{inspect_source, ArtworkResult, ArtworkSource, ArtworkTask};
+pub use artwork::{ArtworkResult, ArtworkSource, ArtworkTask};
+pub(crate) use artwork::reference_path;
 
 const REFRESH_INTERVAL: Duration = Duration::from_secs(300);
 const HISTORY_LIMIT: usize = 16;
@@ -64,6 +66,8 @@ pub struct Frame {
     shape_id: Option<String>,
     #[serde(skip_serializing)]
     document_id: Option<String>,
+    #[serde(skip_serializing)]
+    page_index: u32,
 }
 
 impl Frame {
@@ -72,6 +76,7 @@ impl Frame {
             && self.aspect_ratio == other.aspect_ratio
             && self.shape_id == other.shape_id
             && self.document_id == other.document_id
+            && self.page_index == other.page_index
             && [
                 (self.center_x_mm, other.center_x_mm),
                 (self.center_y_mm, other.center_y_mm),
@@ -123,7 +128,7 @@ pub struct Overrides {
 
 #[derive(Deserialize)]
 struct JimengResult {
-    image_urls: Vec<String>,
+    image_urls: Vec<serde_json::Value>,
     #[serde(default)]
     image_origin: Option<JimengOrigin>,
 }
@@ -137,7 +142,7 @@ enum JimengOrigin {
 
 #[derive(Deserialize)]
 struct OverseasResult {
-    images: Vec<RemoteImage>,
+    images: Vec<serde_json::Value>,
 }
 
 enum Asset {
@@ -146,11 +151,15 @@ enum Asset {
     Overseas(RemoteImage),
 }
 
-struct DownloadItem {
-    asset: Asset,
-    directory: TempDir,
-    source: Option<PathBuf>,
-    preview: Option<String>,
+enum DownloadItem {
+    Pending {
+        asset: Asset,
+        directory: Option<Arc<TempDir>>,
+        source: Option<PathBuf>,
+        preview: Option<JoinHandle<AppResult<String>>>,
+    },
+    Ready(Candidate),
+    Unavailable(AppError),
 }
 
 struct PendingBatch {
@@ -159,7 +168,8 @@ struct PendingBatch {
     engine: Engine,
     prompt: String,
     count: usize,
-    items: Vec<DownloadItem>,
+    // None means the POST was started but its result could not yet be recorded.
+    items: Option<Vec<DownloadItem>>,
 }
 
 #[derive(Clone, Serialize)]
@@ -172,7 +182,7 @@ pub struct Candidate {
 
 struct CachedCandidate {
     info: Candidate,
-    _directory: TempDir,
+    _directory: Arc<TempDir>,
     source: PathBuf,
 }
 
@@ -194,6 +204,7 @@ pub struct Workflow {
     next_candidate: u64,
     uncertain_placement: Option<TempDir>,
     artwork: Option<artwork::Artwork>,
+    pending_artwork: Option<artwork::PendingArtwork>,
     connection: Connection,
 }
 
@@ -228,6 +239,7 @@ impl Workflow {
             next_candidate: 0,
             uncertain_placement: None,
             artwork: None,
+            pending_artwork: None,
             connection: Connection::SignedOut,
         })
     }
@@ -288,7 +300,7 @@ impl Workflow {
             connection: self.connection,
             job: if self.uncertain_placement.is_some() {
                 JobStage::Uncertain
-            } else if self.pending.is_some() {
+            } else if self.pending.is_some() || self.pending_artwork.is_some() {
                 JobStage::Download
             } else if !self.candidates.is_empty() {
                 JobStage::Ready
@@ -390,42 +402,34 @@ impl Workflow {
                 && batch.prompt == prompt && batch.count == count
         });
         if !resume {
-            let assets = self.request_candidates(engine, &frame.aspect_ratio, prompt, count).await?;
-            let items = assets.into_iter().map(|asset| {
-                let directory = tempfile::Builder::new().prefix("cdr-image-").tempdir()
-                    .map_err(|_| AppError::new("无法创建本地图像工作目录。"))?;
-                Ok(DownloadItem { asset, directory, source: None, preview: None })
-            }).collect::<AppResult<Vec<_>>>()?;
-            self.pending = Some(PendingBatch { frame, mode, engine, prompt: prompt.into(), count, items });
+            let request = self.candidate_request(engine, &frame.aspect_ratio, prompt, count)?;
+            self.pending = Some(PendingBatch {
+                frame, mode, engine, prompt: prompt.into(), count, items: None,
+            });
+            let response = request.send().await.map_err(|_| generation_unconfirmed())?;
+            if rejected_before_generation(response.status()) {
+                self.pending = None;
+            }
+            check_generation_status(&response)?;
+            let assets = candidate_assets(engine, response, count).await?;
+            self.pending.as_mut().expect("submitted batch").items = Some(assets);
         }
         self.download_candidates().await
     }
 
-    async fn request_candidates(
+    fn candidate_request(
         &mut self, engine: Engine, aspect: &str, prompt: &str, count: usize,
-    ) -> AppResult<Vec<Asset>> {
+    ) -> AppResult<RequestBuilder> {
         let staff = self.staff.as_ref().ok_or_else(|| AppError::new("请先输入店员口令。"))?;
         let mut body = serde_json::json!({ "prompt": prompt, "aspect_ratio": aspect });
         if count > 1 {
             body["n"] = count.into();
         }
-        let assets = match engine {
+        let request = match engine {
             Engine::Jimeng => {
                 let url = self.origin()?.join("/api/v1/jimeng/generate")
                     .map_err(|_| AppError::new("国内网关地址无效。"))?;
-                let response = self.direct.post(url).bearer_auth(staff.as_str())
-                    .timeout(LONG_TIMEOUT).json(&body)
-                    .send().await.map_err(|_| AppError::new("无法连接即梦网关。"))?;
-                check_generation_status(&response)?;
-                let output: JimengResult = bounded_json(response, 64 * 1024, "即梦回包无效。").await?;
-                output.image_urls.iter().take(count).map(|value| {
-                    let url = Url::parse(value).map_err(|_| AppError::new("即梦返回的图片地址无效。"))?;
-                    match output.image_origin {
-                        Some(JimengOrigin::Oss) if approved_jimeng_oss(&url) => Ok(Asset::JimengOss(url)),
-                        None | Some(JimengOrigin::Cdn) if approved_cdn(&url) => Ok(Asset::Domestic(url)),
-                        _ => Err(AppError::new("即梦返回的图片不在已配置的下载来源中。")),
-                    }
-                }).collect::<AppResult<Vec<_>>>()?
+                self.direct.post(url)
             }
             Engine::Codex | Engine::Nanobanana => {
                 let tunnel = self.tunnel.as_mut().ok_or_else(|| AppError::new("海外隧道未连接。"))?;
@@ -435,66 +439,63 @@ impl Workflow {
                 let channel = if matches!(engine, Engine::Codex) { "codex" } else { "nanobanana" };
                 body["channel"] = channel.into();
                 body["operation"] = "generate".into();
-                let response = tunnel.client().post(format!("{OVERSEAS_ORIGIN}/api/v1/generate"))
-                    .timeout(LONG_TIMEOUT).bearer_auth(staff.as_str()).json(&body)
-                    .send().await.map_err(|_| AppError::new("无法通过隧道连接海外生图网关。"))?;
-                check_generation_status(&response)?;
-                let output: OverseasResult = bounded_json(response, 16 * 1024, "海外生图回包无效。").await?;
-                output.images.into_iter().take(count).map(|image| {
-                    image.validate()?;
-                    Ok(Asset::Overseas(image))
-                }).collect::<AppResult<Vec<_>>>()?
+                tunnel.client().post(format!("{OVERSEAS_ORIGIN}/api/v1/generate"))
             }
             Engine::Auto => unreachable!("route selected a concrete engine"),
         };
-        if assets.len() != count {
-            return Err(AppError::new("网关返回的图像张数不足。"));
-        }
-        Ok(assets)
+        Ok(request.bearer_auth(staff.as_str()).timeout(LONG_TIMEOUT).json(&body))
     }
 
     async fn download_candidates(&mut self) -> AppResult<Vec<Candidate>> {
         let batch = self.pending.as_mut().ok_or_else(|| AppError::new("没有待下载的图像。"))?;
-        for item in &mut batch.items {
-            if item.source.is_none() {
-                let directory = item.directory.path();
-                let path = match &item.asset {
-                    Asset::Domestic(url) => download_domestic(&self.cdn, url, directory).await?,
-                    Asset::JimengOss(url) => download_direct(&self.direct, url, directory, approved_jimeng_oss).await?,
-                    Asset::Overseas(image) => {
-                        let staff = self.staff.as_ref().ok_or_else(|| AppError::new("请先输入店员口令。"))?;
-                        let tunnel = self.tunnel.as_mut().ok_or_else(|| AppError::new("海外隧道未连接。"))?;
-                        if !tunnel.running() {
-                            return Err(AppError::new("海外隧道已断开，等待自动重连后继续下载。"));
+        let items = batch.items.as_mut().ok_or_else(generation_unconfirmed)?;
+        let mut failure = None;
+        let mut result = Vec::with_capacity(items.len());
+        for item in items {
+            match item {
+                DownloadItem::Ready(info) => result.push(info.clone()),
+                DownloadItem::Unavailable(error) => remember_download_failure(&mut failure, error),
+                DownloadItem::Pending { asset, directory, source, preview } => {
+                    let downloaded = prepare_candidate(
+                        asset, directory, source, preview, &self.direct, &self.cdn,
+                        self.staff.as_ref().map(|staff| staff.as_str()), self.tunnel.as_mut(),
+                    ).await;
+                    match downloaded {
+                        Ok(preview_url) => {
+                            self.next_candidate += 1;
+                            let info = Candidate {
+                                id: self.next_candidate.to_string(),
+                                frame: batch.frame.clone(),
+                                preview_url,
+                            };
+                            self.candidates.push_back(CachedCandidate {
+                                info: info.clone(),
+                                _directory: directory.take().expect("candidate directory"),
+                                source: source.take().expect("prepared candidate image"),
+                            });
+                            if self.candidates.len() > HISTORY_LIMIT {
+                                self.candidates.pop_front();
+                            }
+                            result.push(info.clone());
+                            *item = DownloadItem::Ready(info);
                         }
-                        download_overseas(tunnel.client(), staff, image, directory).await?
+                        Err(error) => {
+                            if error.code == Some(410) {
+                                let error = unavailable_image(error);
+                                remember_download_failure(&mut failure, &error);
+                                *item = DownloadItem::Unavailable(error);
+                            } else {
+                                remember_download_failure(&mut failure, &error);
+                            }
+                        }
                     }
-                };
-                item.source = Some(path);
-            }
-            if item.preview.is_none() {
-                let source = item.source.clone().expect("downloaded image");
-                item.preview = Some(tokio::task::spawn_blocking(move || candidate_preview(&source)).await
-                    .map_err(|_| AppError::new("本地预览任务异常结束。"))??);
+                }
             }
         }
-        let batch = self.pending.take().expect("downloaded batch");
-        let mut result = Vec::with_capacity(batch.items.len());
-        for item in batch.items {
-            self.next_candidate += 1;
-            let info = Candidate {
-                id: self.next_candidate.to_string(),
-                frame: batch.frame.clone(),
-                preview_url: item.preview.expect("prepared preview"),
-            };
-            result.push(info.clone());
-            self.candidates.push_back(CachedCandidate {
-                info, _directory: item.directory, source: item.source.expect("downloaded image"),
-            });
+        if let Some(error) = failure {
+            return if result.is_empty() { Err(error) } else { Ok(result) };
         }
-        if self.candidates.len() > HISTORY_LIMIT {
-            self.candidates.drain(..self.candidates.len() - HISTORY_LIMIT);
-        }
+        self.pending = None;
         Ok(result)
     }
 
@@ -529,6 +530,10 @@ impl Workflow {
         let image_path = path.to_str().filter(|_| path.is_absolute())
             .ok_or_else(|| AppError::new("本地 CMYK 图像路径无效。"))?;
         let response = host.import_and_powerclip(ImportPowerclipParams {
+            target: crate::host_bridge_trait::DocumentContext {
+                document_id: frame.document_id.ok_or_else(|| AppError::new("文档已失效。"))?,
+                page_index: frame.page_index,
+            },
             image_path: image_path.to_owned(),
             target_frame_id: frame.shape_id,
         }).await;
@@ -554,12 +559,126 @@ impl Workflow {
         self.candidates.clear();
         self.uncertain_placement = None;
         self.artwork = None;
+        self.pending_artwork = None;
     }
+}
+
+async fn candidate_assets(engine: Engine, response: Response, count: usize) -> AppResult<Vec<DownloadItem>> {
+    let assets: Vec<AppResult<Asset>> = if engine == Engine::Jimeng {
+        let output: JimengResult = bounded_json(response, 64 * 1024, "即梦回包无效。").await?;
+        let origin = output.image_origin;
+        output.image_urls.iter().take(count).map(|value| {
+            let url = value.as_str().and_then(|value| Url::parse(value).ok())
+                .ok_or_else(|| AppError::new("即梦返回的图片地址无效。"))?;
+            match origin {
+                Some(JimengOrigin::Oss) if approved_jimeng_oss(&url) => Ok(Asset::JimengOss(url)),
+                Some(JimengOrigin::Oss) => Err(AppError::new("即梦 OSS 下载地址或签名无效、已过期。")),
+                None | Some(JimengOrigin::Cdn) if approved_cdn(&url) => Ok(Asset::Domestic(url)),
+                _ => Err(AppError::new("即梦返回的图片不在已配置的下载来源中。")),
+            }
+        }).collect()
+    } else {
+        let output: OverseasResult = bounded_json(response, 16 * 1024, "海外生图回包无效。").await?;
+        output.images.into_iter().take(count).map(|image| remote_image(image).map(Asset::Overseas)).collect()
+    };
+    let mut items: Vec<_> = assets.into_iter().map(|asset| match asset {
+        Ok(asset) => DownloadItem::Pending { asset, directory: None, source: None, preview: None },
+        Err(error) => DownloadItem::Unavailable(unavailable_image(error)),
+    }).collect();
+    items.resize_with(count, || DownloadItem::Unavailable(unavailable_image(
+        AppError::new("网关返回的图像张数不足。"),
+    )));
+    Ok(items)
+}
+
+fn remote_image(value: serde_json::Value) -> AppResult<RemoteImage> {
+    let image: RemoteImage = serde_json::from_value(value)
+        .map_err(|_| AppError::new("海外网关返回了无效的图像缓存信息。"))?;
+    image.validate()?;
+    Ok(image)
+}
+
+async fn prepare_candidate(
+    asset: &Asset, directory: &mut Option<Arc<TempDir>>, source: &mut Option<PathBuf>,
+    preview: &mut Option<JoinHandle<AppResult<String>>>, direct: &Client, cdn: &Client,
+    staff: Option<&str>, tunnel: Option<&mut Tunnel>,
+) -> AppResult<String> {
+    if directory.is_none() {
+        *directory = Some(image_directory("cdr-image-")?);
+    }
+    let directory = directory.as_ref().expect("candidate directory");
+    if source.is_none() {
+        let path = match asset {
+            Asset::Domestic(url) => download_domestic(cdn, url, directory.path()).await?,
+            Asset::JimengOss(url) => download_jimeng_oss(direct, url, directory.path()).await?,
+            Asset::Overseas(image) => {
+                let (client, staff) = overseas_download_connection(tunnel, staff)?;
+                download_overseas(client, staff, image, directory.path()).await?
+            }
+        };
+        *source = Some(path);
+    }
+    let task = preview.get_or_insert_with(|| {
+        let path = source.as_ref().expect("downloaded image").clone();
+        let directory = Arc::clone(directory);
+        tokio::task::spawn_blocking(move || {
+            let _directory = directory;
+            candidate_preview(&path)
+        })
+    });
+    let result = task.await;
+    *preview = None;
+    result.map_err(|_| AppError::new("本地预览任务异常结束。"))?
+        .map_err(|error| retry_bad_image(source, error))
+}
+
+fn remember_download_failure(failure: &mut Option<AppError>, error: &AppError) {
+    if failure.as_ref().is_none_or(|previous| previous.code == Some(410) && error.code != Some(410))
+        || error.code == Some(401)
+    {
+        *failure = Some(AppError { code: error.code, message: error.message.clone() });
+    }
+}
+
+fn image_directory(prefix: &str) -> AppResult<Arc<TempDir>> {
+    tempfile::Builder::new().prefix(prefix).tempdir().map(Arc::new)
+        .map_err(|_| AppError::new("无法创建本地图像工作目录。"))
+}
+
+fn overseas_download_connection<'a, 'b>(
+    tunnel: Option<&'a mut Tunnel>, staff: Option<&'b str>,
+) -> AppResult<(&'a Client, &'b str)> {
+    let staff = staff.ok_or_else(|| AppError::new("请先输入店员口令。"))?;
+    let tunnel = tunnel.ok_or_else(|| AppError::new("海外隧道未连接，重连后可继续下载。"))?;
+    if !tunnel.running() {
+        return Err(AppError::new("海外隧道已断开，等待自动重连后继续下载。"));
+    }
+    Ok((tunnel.client(), staff))
+}
+
+fn retry_bad_image(source: &mut Option<PathBuf>, error: AppError) -> AppError {
+    if let Some(path) = source.take() {
+        let _ = std::fs::remove_file(path);
+    }
+    AppError::new(&format!("{} 再次点击可重新下载原任务的图像。", error.message))
+}
+
+fn unavailable_image(error: AppError) -> AppError {
+    AppError::with_code(410, &format!("{} 更改生成参数或重新连接账号可提交新任务，可能产生费用。", error.message))
+}
+
+fn generation_unconfirmed() -> AppError {
+    AppError::new("服务器可能已接收任务，无法确认结果。同参数重试不会再次提交。更改生成参数或重新连接账号可提交新任务，可能产生费用。")
+}
+
+fn rejected_before_generation(status: StatusCode) -> bool {
+    matches!(status, StatusCode::UNAUTHORIZED | StatusCode::TOO_MANY_REQUESTS)
 }
 
 async fn read_frame(host: &dyn HostBridge) -> AppResult<Frame> {
     let selected = host.inspect_selection(InspectSelectionParams { export_reference_png: false }).await?;
-    if !matches!(selected.object_type, ObjectType::RectFrame | ObjectType::CurveContainer) {
+    if selected.document_id.is_none() || selected.shape_id.is_none() || selected.page_index == 0
+        || !matches!(selected.object_type, ObjectType::RectFrame | ObjectType::CurveContainer) {
         return Err(AppError::with_code(-32003, "请在 CorelDRAW 选中单个矩形或闭合曲线图框。"));
     }
     if ![selected.center_x_mm, selected.center_y_mm, selected.width_mm, selected.height_mm]
@@ -580,6 +699,7 @@ async fn read_frame(host: &dyn HostBridge) -> AppResult<Frame> {
         aspect_ratio: selected.closest_aspect_ratio,
         shape_id: selected.shape_id,
         document_id: selected.document_id,
+        page_index: selected.page_index,
     })
 }
 

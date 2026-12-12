@@ -1,8 +1,10 @@
-use std::{path::{Path, PathBuf}, time::Duration};
+use std::{path::{Path, PathBuf}, sync::Arc, time::Duration};
 
 use serde::{Deserialize, Serialize};
+use crate::{host_bridge_trait::DocumentContext, source_preview::same_bitmap};
 use serde_json::{json, Value};
-use tempfile::TempDir;
+use tempfile::{NamedTempFile, TempDir};
+use tokio::task::JoinHandle;
 
 use crate::{
     host_bridge_trait::{
@@ -10,12 +12,15 @@ use crate::{
         Selection, TraceBitmapParams,
     },
     prepress::{candidate_preview, write_cmyk_tiff},
-    range_downloader::download_overseas,
+    range_downloader::{download_overseas, RemoteImage},
     tunnel_daemon::{bounded_json, LONG_TIMEOUT, OVERSEAS_ORIGIN},
     AppError, AppResult,
 };
 
-use super::{check_generation_status, OverseasResult, Workflow};
+use super::{
+    check_generation_status, generation_unconfirmed, image_directory, overseas_download_connection,
+    rejected_before_generation, remote_image, retry_bad_image, unavailable_image, OverseasResult, Workflow,
+};
 
 const SOURCE_LIMIT: u64 = 12 * 1024 * 1024;
 const SELECT_BITMAP: &str = "请在 CorelDRAW 中选中一张位图。";
@@ -78,115 +83,171 @@ pub struct ArtworkSource {
     dpi: Option<f64>,
 }
 
-pub async fn inspect_source(host: &dyn HostBridge) -> AppResult<ArtworkSource> {
-    let selection = host.inspect_selection(InspectSelectionParams { export_reference_png: false }).await?;
-    let (Some(pixel_width), Some(pixel_height)) = (selection.pixel_width, selection.pixel_height) else {
-        return Err(AppError::new(SELECT_BITMAP));
-    };
-    if selection.object_type != ObjectType::Bitmap {
-        return Err(AppError::new(SELECT_BITMAP));
+impl ArtworkSource {
+    pub fn from_selection(selection: &Selection) -> AppResult<Self> {
+        let (Some(pixel_width), Some(pixel_height)) = (selection.pixel_width, selection.pixel_height) else {
+            return Err(AppError::new(SELECT_BITMAP));
+        };
+        if selection.object_type != ObjectType::Bitmap || selection.shape_id.is_none() || selection.document_id.is_none() {
+            return Err(AppError::new(SELECT_BITMAP));
+        }
+        Ok(Self { pixel_width, pixel_height, dpi: effective_dpi(selection) })
     }
-    Ok(ArtworkSource { pixel_width, pixel_height, dpi: effective_dpi(&selection) })
 }
 
 pub(super) struct Artwork {
+    target: DocumentContext,
     id: String,
-    _directory: TempDir,
+    _directory: Arc<TempDir>,
     path: PathBuf,
     task: ArtworkTask,
     original: Option<Selection>,
     source: Option<PathBuf>,
 }
 
+pub(super) struct PendingArtwork {
+    target: DocumentContext,
+    payload: Value,
+    directory: Arc<TempDir>,
+    remote: Option<AppResult<RemoteImage>>,
+    downloaded: Option<PathBuf>,
+    preview: Option<JoinHandle<Result<PreparedArtwork, PreviewError>>>,
+    result: ArtworkResult,
+    original: Option<Selection>,
+    source: Option<PathBuf>,
+}
+
+struct PreparedArtwork {
+    preview: String,
+    // Drop the staging file before the directory, including on a detached job's exit.
+    png: Option<NamedTempFile>,
+    _directory: Arc<TempDir>,
+}
+
+enum PreviewError {
+    Image(AppError),
+    Staging(AppError),
+}
+
 impl Workflow {
     pub async fn generate_artwork(
-        &mut self, host: &dyn HostBridge, task: ArtworkTask,
+        &mut self, host: Arc<dyn HostBridge>, task: ArtworkTask, expected: Option<Selection>,
     ) -> AppResult<ArtworkResult> {
         if self.uncertain_placement.is_some() {
             return Err(AppError::with_code(-32005, "请先检查 CorelDRAW 画布并清除上次未确认的状态。"));
         }
         let mut body = task.payload()?;
-        let (client, staff) = self.artwork_connection()?;
-        let directory = tempfile::Builder::new().prefix("cdr-artwork-").tempdir()
-            .map_err(|_| AppError::new("无法创建本地图像工作目录。"))?;
-        let mut result = ArtworkResult {
-            id: String::new(), preview_url: String::new(), reference_url: None,
-            pixel_width: None, pixel_height: None, dpi: None,
+        self.artwork = None;
+        let target = host.inspect_document().await?;
+        let selected = if matches!(task, ArtworkTask::Cutout { .. }) {
+            None
+        } else {
+            let current = host.inspect_selection(InspectSelectionParams { export_reference_png: false }).await?;
+            if !expected.as_ref().is_some_and(|shown| same_bitmap(shown, &current))
+                || current.document_id.as_ref() != Some(&target.document_id) || current.page_index != target.page_index {
+                return Err(AppError::new("选中位图已变化，请核对原图缩略图后再生成。"));
+            }
+            Some(current)
         };
-        let mut original = None;
-        let mut source_path = None;
-        if !matches!(task, ArtworkTask::Cutout { .. }) {
-            inspect_source(host).await?;
-            let current = host.inspect_selection(InspectSelectionParams { export_reference_png: true }).await?;
-            let exported = current.reference_png_path.as_deref().and_then(reference_path)
-                .ok_or_else(|| AppError::new("边车未返回有效的本地参考图。"))?;
-            if current.object_type != ObjectType::Bitmap || current.shape_id.is_none()
-                || current.document_id.is_none()
-            {
-                return Err(AppError::new(SELECT_BITMAP));
-            }
-            let original_path = directory.path().join("reference.png");
-            let bytes = read_source(&exported.0).await?;
-            tokio::fs::write(&original_path, &bytes).await
-                .map_err(|_| AppError::new("无法暂存本地参考图。"))?;
-            let preview_path = original_path.clone();
-            let preview = tokio::task::spawn_blocking(move || candidate_preview(&preview_path)).await
-                .map_err(|_| AppError::new("原图预览任务异常结束。"))??;
-            let response = client.post(format!("{OVERSEAS_ORIGIN}/api/v1/source"))
-                .bearer_auth(staff).header("Content-Type", "image/png").timeout(Duration::from_secs(60))
-                .body(bytes).send().await.map_err(|_| AppError::new("无法上传位图原图。"))?;
-            if response.status() == reqwest::StatusCode::PAYLOAD_TOO_LARGE {
-                return Err(AppError::new("原图超过上传大小上限。"));
-            }
-            response.error_for_status_ref().map_err(|_| AppError::new("原图上传未成功。"))?;
-            let source: Value = bounded_json(response, 4096, "原图上传回包无效。").await?;
-            let cache_id = source.get("cache_id").and_then(Value::as_str)
-                .filter(|id| id.len() == 32 && id.bytes().all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f')))
-                .ok_or_else(|| AppError::new("原图上传回包无效。"))?;
-            body["source_cache_id"] = cache_id.into();
-            // The exported source has no canvas rotation. Its ratio can differ from the selection bounds.
-            if let Some(ratio) = &current.bitmap_aspect_ratio {
-                body["aspect_ratio"] = ratio.clone().into();
-            }
-            result.reference_url = Some(preview);
-            result.pixel_width = current.pixel_width;
-            result.pixel_height = current.pixel_height;
-            result.dpi = effective_dpi(&current);
-            original = Some(current);
-            source_path = Some(original_path);
-        }
-        let response = client.post(format!("{OVERSEAS_ORIGIN}/api/v1/generate"))
-            .bearer_auth(staff).timeout(LONG_TIMEOUT).json(&body)
-            .send().await.map_err(|_| AppError::new("无法通过隧道连接海外生图网关。"))?;
-        check_generation_status(&response)?;
-        let response: OverseasResult = bounded_json(response, 16 * 1024, "海外生图回包无效。").await?;
-        let [remote] = response.images.as_slice() else {
-            return Err(AppError::new("网关未返回预期的一张图像。"));
+        let resume = match self.pending_artwork.as_ref().filter(|pending| pending.payload == body && pending.target == target) {
+            Some(pending) => match &pending.original {
+                None => true,
+                Some(original) => selected.as_ref().is_some_and(|current| same_bitmap(current, original)),
+            },
+            None => false,
         };
-        let path = download_overseas(&client, staff, remote, directory.path()).await?;
-        let validated_path = path.clone();
-        let transparent = matches!(task, ArtworkTask::Cutout { .. });
-        result.preview_url = tokio::task::spawn_blocking(move || {
-            if transparent {
-                crate::prepress::transparent_preview(&validated_path)
+        if !resume {
+            let (client, staff) = overseas_download_connection(
+                self.tunnel.as_mut(), self.staff.as_ref().map(|staff| staff.as_str()),
+            )?;
+            let mut pending = PendingArtwork {
+                target,
+                payload: body.clone(), directory: image_directory("cdr-artwork-")?,
+                remote: None, downloaded: None, preview: None, original: None, source: None,
+                result: ArtworkResult {
+                    id: String::new(), preview_url: String::new(), reference_url: None,
+                    pixel_width: None, pixel_height: None, dpi: None,
+                },
+            };
+            if let Some(selected) = &selected {
+                prepare_reference(host, client, staff, &mut pending, &mut body, selected).await?;
+            }
+            let request = client.post(format!("{OVERSEAS_ORIGIN}/api/v1/generate"))
+                .bearer_auth(staff).timeout(LONG_TIMEOUT).json(&body);
+            self.pending_artwork = Some(pending);
+            let response = request.send().await.map_err(|_| generation_unconfirmed())?;
+            if rejected_before_generation(response.status()) {
+                self.pending_artwork = None;
+            }
+            check_generation_status(&response)?;
+            let mut response: OverseasResult = bounded_json(response, 16 * 1024, "海外生图回包无效。").await?;
+            let remote = if response.images.len() == 1 {
+                remote_image(response.images.remove(0))
             } else {
-                candidate_preview(&validated_path)
-            }
-        }).await.map_err(|_| AppError::new("本地预览任务异常结束。"))??;
+                Err(AppError::new("网关未返回预期的一张图像。"))
+            };
+            self.pending_artwork.as_mut().expect("submitted artwork").remote = Some(remote.map_err(unavailable_image));
+        }
 
-        self.next_candidate += 1;
-        result.id = self.next_candidate.to_string();
-        let path = if transparent {
-            let png = directory.path().join("cutout.png");
-            let destination = png.clone();
-            tokio::task::spawn_blocking(move || crate::prepress::write_reference_png(&path, &destination))
-                .await.map_err(|_| AppError::new("无法暂存透明图像。"))??;
-            png
+        let pending = self.pending_artwork.as_mut().expect("pending artwork");
+        if pending.downloaded.is_none() {
+            let remote = match pending.remote.as_ref().ok_or_else(generation_unconfirmed)? {
+                Ok(remote) => remote,
+                Err(error) => return Err(AppError { code: error.code, message: error.message.clone() }),
+            };
+            let (client, staff) = overseas_download_connection(
+                self.tunnel.as_mut(), self.staff.as_ref().map(|staff| staff.as_str()),
+            )?;
+            match download_overseas(client, staff, remote, pending.directory.path()).await {
+                Ok(path) => pending.downloaded = Some(path),
+                Err(error) if error.code == Some(410) => {
+                    let error = unavailable_image(error);
+                    pending.remote = Some(Err(AppError { code: error.code, message: error.message.clone() }));
+                    return Err(error);
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        let transparent = matches!(task, ArtworkTask::Cutout { .. });
+        let upscale = match &task {
+            ArtworkTask::Upscale { resolution, .. } => Some((
+                match resolution { Resolution::FourK => 3840, Resolution::EightK => 7680 },
+                (pending.result.pixel_width.ok_or_else(|| AppError::new(SELECT_BITMAP))?,
+                 pending.result.pixel_height.ok_or_else(|| AppError::new(SELECT_BITMAP))?),
+            )),
+            _ => None,
+        };
+        let path = pending.downloaded.as_ref().expect("downloaded artwork").clone();
+        let directory = &pending.directory;
+        let job = pending.preview.get_or_insert_with(|| {
+            let directory = Arc::clone(directory);
+            let source = path.clone();
+            tokio::task::spawn_blocking(move || prepare_artwork_output(&source, directory, transparent, upscale))
+        });
+        let prepared = job.await;
+        pending.preview = None;
+        let PreparedArtwork { preview, png, .. } = match prepared {
+            Ok(Ok(prepared)) => prepared,
+            Ok(Err(PreviewError::Image(error))) => return Err(retry_bad_image(&mut pending.downloaded, error)),
+            Ok(Err(PreviewError::Staging(error))) => return Err(error),
+            Err(_) => return Err(AppError::new("本地预览任务异常结束。")),
+        };
+        let path = if let Some(png) = png {
+            let destination = pending.directory.path().join("cutout.png");
+            png.persist(&destination).map_err(|_| AppError::new("无法暂存透明图像。"))?;
+            destination
         } else {
             path
         };
+
+        let PendingArtwork { target, directory, mut result, original, source, .. } =
+            self.pending_artwork.take().expect("prepared artwork");
+        self.next_candidate += 1;
+        result.id = self.next_candidate.to_string();
+        result.preview_url = preview;
         self.artwork = Some(Artwork {
-            id: result.id.clone(), _directory: directory, path, task, original, source: source_path,
+            target,
+            id: result.id.clone(), _directory: directory, path, task, original, source,
         });
         Ok(result)
     }
@@ -213,6 +274,7 @@ impl Workflow {
         let response = match &artwork.task {
             ArtworkTask::Cutout { bleed, .. } => {
                 host.import_transparent_with_cutline(ImportCutlineParams {
+                    target: artwork.target.clone(),
                     image_path: local_path(&artwork.path)?.into(), cutline_points_mm: Vec::new(), bleed_mm: *bleed,
                 }).await.map(|result| json!(result))
             }
@@ -225,7 +287,7 @@ impl Workflow {
                 require_original(host, original).await?;
                 host.replace_bitmap_inplace(ReplaceBitmapParams {
                     old_bitmap_id: original.shape_id.clone().ok_or_else(|| AppError::new(SELECT_BITMAP))?,
-                    new_image_path: local_path(&output)?.into(), document_id: original.document_id.clone(),
+                    new_image_path: local_path(&output)?.into(), target: artwork.target.clone(),
                 }).await.map(|result| json!(result))
             }
             ArtworkTask::VectorCleanup { style } => {
@@ -235,6 +297,9 @@ impl Workflow {
                     .await.map_err(|_| AppError::new("本地描摹源图准备失败。"))??;
                 require_original(host, artwork.original.as_ref().ok_or_else(|| AppError::new(SELECT_BITMAP))?).await?;
                 host.trace_clean_bitmap_to_vector(TraceBitmapParams {
+                    target: artwork.target.clone(),
+                    source_shape_id: artwork.original.as_ref().and_then(|s| s.shape_id.clone())
+                        .ok_or_else(|| AppError::new(SELECT_BITMAP))?,
                     image_path: local_path(&bitmap)?.into(), style: style.as_str().into(),
                 }).await.map(|result| json!(result))
             }
@@ -257,14 +322,82 @@ impl Workflow {
         }
     }
 
-    fn artwork_connection(&mut self) -> AppResult<(reqwest::Client, &str)> {
-        let staff = self.staff.as_ref().ok_or_else(|| AppError::new("请先输入店员口令。"))?;
-        let tunnel = self.tunnel.as_mut().ok_or_else(|| AppError::new("海外隧道未连接。"))?;
-        if !tunnel.running() {
-            return Err(AppError::new("海外隧道已断开，等待自动重连。"));
-        }
-        Ok((tunnel.client().clone(), staff.as_str()))
+}
+
+fn prepare_artwork_output(
+    path: &Path, directory: Arc<TempDir>, transparent: bool,
+    upscale: Option<(u32, (u32, u32))>,
+) -> Result<PreparedArtwork, PreviewError> {
+    let (preview, png) = if transparent {
+        let preview = crate::prepress::transparent_preview(path).map_err(PreviewError::Image)?;
+        let png = tempfile::Builder::new().suffix(".png").tempfile_in(directory.path())
+            .map_err(|_| PreviewError::Staging(AppError::new("无法暂存透明图像。")))?;
+        crate::prepress::write_reference_png(path, png.path()).map_err(PreviewError::Staging)?;
+        (preview, Some(png))
+    } else if let Some((min_edge, original)) = upscale {
+        (crate::prepress::upscale_preview(path, min_edge, original).map_err(PreviewError::Image)?, None)
+    } else {
+        (candidate_preview(path).map_err(PreviewError::Image)?, None)
+    };
+    Ok(PreparedArtwork { preview, png, _directory: directory })
+}
+
+async fn prepare_reference(
+    host: Arc<dyn HostBridge>, client: &reqwest::Client, staff: &str,
+    pending: &mut PendingArtwork, body: &mut Value, selected: &Selection,
+) -> AppResult<()> {
+    // Let the read-only RPC receive its correlated response and take ownership of the export
+    // even if the caller drops the JoinHandle while waiting for it.
+    let (current, exported) = tokio::spawn(async move {
+        let current = host.inspect_selection(InspectSelectionParams { export_reference_png: true }).await?;
+        let exported = current.reference_png_path.as_deref().and_then(reference_path)
+            .ok_or_else(|| AppError::new("边车未返回有效的本地参考图。"))?;
+        Ok::<_, AppError>((current, exported))
+    }).await.map_err(|_| AppError::new("无法读取位图参考图。"))??;
+    if !same_bitmap(selected, &current) || current.document_id.as_ref() != Some(&pending.target.document_id)
+        || current.page_index != pending.target.page_index {
+        return Err(AppError::new(SELECT_BITMAP));
     }
+    let original_path = pending.directory.path().join("reference.png");
+    let bytes = read_source(&exported.0).await?;
+    let directory = Arc::clone(&pending.directory);
+    let preview_path = original_path.clone();
+    let (bytes, preview) = tokio::task::spawn_blocking(move || {
+        let _directory = directory;
+        std::fs::write(&preview_path, &bytes).map_err(|_| AppError::new("无法暂存本地参考图。"))?;
+        let preview = candidate_preview(&preview_path)?;
+        Ok::<_, AppError>((bytes, preview))
+    }).await.map_err(|_| AppError::new("原图预览任务异常结束。"))??;
+    let response = client.post(format!("{OVERSEAS_ORIGIN}/api/v1/source"))
+        .bearer_auth(staff).header("Content-Type", "image/png").timeout(Duration::from_secs(60))
+        .body(bytes).send().await.map_err(|_| AppError::new("无法上传位图原图。"))?;
+    if response.status() == reqwest::StatusCode::PAYLOAD_TOO_LARGE {
+        return Err(AppError::new("原图超过上传大小上限。"));
+    }
+    response.error_for_status_ref().map_err(|_| AppError::new("原图上传未成功。"))?;
+    let source: Value = bounded_json(response, 4096, "原图上传回包无效。").await?;
+    let cache_id = source.get("cache_id").and_then(Value::as_str)
+        .filter(|id| id.len() == 32 && id.bytes().all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f')))
+        .ok_or_else(|| AppError::new("原图上传回包无效。"))?;
+    body["source_cache_id"] = cache_id.into();
+    // The exported source has no canvas rotation. Its ratio can differ from the selection bounds.
+    // CDR reports the nearest preset. For custom sizes let the gateway use the
+    // actual source dimensions instead of requesting a crop that fails validation.
+    if let Some(ratio) = current.bitmap_aspect_ratio.as_ref().filter(|ratio| {
+        if body["operation"] != "upscale" { return true; }
+        let (Some(w), Some(h), Some((a, b))) = (current.pixel_width, current.pixel_height, ratio.split_once(':'))
+            else { return false };
+        matches!((a.parse::<u32>(), b.parse::<u32>()), (Ok(x), Ok(y)) if u64::from(w) * u64::from(y) == u64::from(h) * u64::from(x))
+    }) {
+        body["aspect_ratio"] = ratio.clone().into();
+    }
+    pending.result.reference_url = Some(preview);
+    pending.result.pixel_width = current.pixel_width;
+    pending.result.pixel_height = current.pixel_height;
+    pending.result.dpi = effective_dpi(&current);
+    pending.original = Some(current);
+    pending.source = Some(original_path);
+    Ok(())
 }
 
 impl ArtworkTask {
@@ -304,9 +437,7 @@ fn effective_dpi(selection: &Selection) -> Option<f64> {
 
 async fn require_original(host: &dyn HostBridge, original: &Selection) -> AppResult<()> {
     let current = host.inspect_selection(InspectSelectionParams { export_reference_png: false }).await?;
-    if current.object_type != ObjectType::Bitmap || current.shape_id != original.shape_id
-        || current.document_id != original.document_id
-    {
+    if !same_bitmap(&current, original) {
         return Err(AppError::new("位图或文档已切换，请重新选中原图。"));
     }
     Ok(())
@@ -316,7 +447,11 @@ fn local_path(path: &Path) -> AppResult<&str> {
     path.to_str().ok_or_else(|| AppError::new("本地图像路径无效。"))
 }
 
-struct ReferencePng(PathBuf);
+pub(crate) struct ReferencePng(PathBuf);
+
+impl AsRef<Path> for ReferencePng {
+    fn as_ref(&self) -> &Path { &self.0 }
+}
 
 impl Drop for ReferencePng {
     fn drop(&mut self) {
@@ -324,7 +459,7 @@ impl Drop for ReferencePng {
     }
 }
 
-fn reference_path(value: &str) -> Option<ReferencePng> {
+pub(crate) fn reference_path(value: &str) -> Option<ReferencePng> {
     let candidate = PathBuf::from(value);
     let name = candidate.file_name()?.to_str()?;
     let id = name.strip_prefix("cdr-reference-")?.strip_suffix(".png")?;

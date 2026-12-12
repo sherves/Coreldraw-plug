@@ -1,6 +1,7 @@
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ArtworkPanel } from './components/ArtworkPanel';
+import { ArtworkPanel, sameArtworkTask } from './components/ArtworkPanel';
+import type { PreparedArtwork } from './components/ArtworkPanel';
 import { CandidateGallery, historyLimit } from './components/CandidateGallery';
 import { CandidateLightbox } from './components/CandidateLightbox';
 import { DockHeader } from './components/DockHeader';
@@ -10,10 +11,13 @@ import type { Notice } from './components/SettingsDrawer';
 import { PendingPanel, WorkflowTabs, workflowTabs } from './components/WorkflowTabs';
 import type { WorkflowTab } from './components/WorkflowTabs';
 import { errorCode, errorMessage, ipc } from './ipc';
-import type { AppStatus, ArtworkResult, ArtworkTask, Candidate, CandidateCount, Engine, Frame, Mode } from './ipc';
+import type { AppStatus, ArtworkTask, Candidate, CandidateCount, Engine, Frame, Mode } from './ipc';
 
 const initialStatus: AppStatus = { connection: 'signedOut', snap: 'unavailable', job: 'none' };
 const pollIntervalMs = 1200;
+
+type GenerationTarget = 'frame' | ArtworkTask['operation'];
+type ActiveGeneration = { settled: boolean; cancellation: Promise<boolean> | null };
 
 function sameFrame(a: Frame | null, b: Frame | null): boolean {
   return a === b || !!(a && b && a.widthMm === b.widthMm && a.heightMm === b.heightMm
@@ -33,7 +37,7 @@ export function App() {
   const [frame, setFrame] = useState<Frame | null>(null);
   const [activeTab, setActiveTab] = useState<WorkflowTab>('generate');
   const [cutout, setCutout] = useState(false);
-  const [artwork, setArtwork] = useState<{ operation: ArtworkTask['operation']; result: ArtworkResult } | null>(null);
+  const [artwork, setArtwork] = useState<PreparedArtwork | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [topmost, setTopmost] = useState(true);
   const [collapsed, setCollapsed] = useState(false);
@@ -46,12 +50,16 @@ export function App() {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [previewId, setPreviewId] = useState<string | null>(null);
   const [pending, setPending] = useState<{ started: number; count: CandidateCount } | null>(null);
+  const [generation, setGeneration] = useState<'running' | 'cancelling' | null>(null);
+  const [cancelError, setCancelError] = useState('');
+  const [retry, setRetry] = useState<Partial<Record<GenerationTarget, boolean>>>({});
   const [busy, setBusy] = useState('');
   const [notice, setNotice] = useState<Notice | null>(null);
   const [settingsNotice, setSettingsNotice] = useState<Notice | null>(null);
   const [needsCanvasCheck, setNeedsCanvasCheck] = useState(false);
 
   const running = useRef(false);
+  const activeGeneration = useRef<ActiveGeneration | null>(null);
   const windowControl = useRef(false);
   const inspecting = useRef(false);
   const statusRef = useRef(initialStatus);
@@ -72,6 +80,7 @@ export function App() {
     if (previous.connection !== 'signedOut' && next.connection === 'signedOut') {
       ++accountSession.current;
       clearCandidates();
+      setRetry({});
       setFrame(null);
       setNotice(null);
     }
@@ -141,6 +150,55 @@ export function App() {
     }
   }
 
+  function runGeneration<T>(target: GenerationTarget, label: string, request: () => Promise<T>, accept: (value: T) => void) {
+    void run(label, async () => {
+      const session = accountSession.current;
+      const job: ActiveGeneration = { settled: false, cancellation: null };
+      activeGeneration.current = job;
+      setGeneration('running');
+      setCancelError('');
+      try {
+        const outcome = await request().then(
+          value => ({ ok: true, value } as const),
+          failure => ({ ok: false, failure } as const),
+        );
+        job.settled = true;
+        // The cancel command has no task ID. Wait for it before unlocking the next operation.
+        const cancelled = await job.cancellation;
+        if (session !== accountSession.current) return;
+        setRetry(previous => ({ ...previous, [target]: !!cancelled || !outcome.ok }));
+        if (cancelled) {
+          setNotice({ message: '已取消本机任务。已发出的生成请求仍可能计费。', error: false });
+        } else if (outcome.ok) {
+          accept(outcome.value);
+        } else {
+          throw outcome.failure;
+        }
+      } finally {
+        activeGeneration.current = null;
+        setGeneration(null);
+        setCancelError('');
+        if (target === 'frame') setPending(null);
+      }
+    });
+  }
+
+  function cancelGeneration() {
+    const job = activeGeneration.current;
+    if (!job || job.settled || job.cancellation) return;
+
+    setGeneration('cancelling');
+    setCancelError('');
+    job.cancellation = ipc.cancelGeneration().then(() => true, failure => {
+      job.cancellation = null;
+      if (!job.settled) {
+        setGeneration('running');
+        setCancelError(errorMessage(failure, '无法取消任务。'));
+      }
+      return false;
+    });
+  }
+
   const control = useCallback(async (action: () => Promise<void>, report = setNotice) => {
     if (windowControl.current) return;
     windowControl.current = true;
@@ -189,22 +247,22 @@ export function App() {
 
   function generate() {
     const hint = generationHint(statusRef.current.connection, frame, mode, engine);
-    if (!frame || !prompt.trim() || hint || settingsOpen || previewId) return;
-    void run('正在生成候选图…', async () => {
-      const session = accountSession.current;
+    if (!frame || !prompt.trim() || hint || confirmCanvas || settingsOpen || previewId) return;
+    runGeneration('frame', '正在生成候选图…', async () => {
       setPending({ started: Date.now(), count });
-      try {
-        const candidates = await ipc.generateCandidates(mode, engine, prompt.trim(), count);
-        if (session !== accountSession.current) return;
-        if (candidates.length === 0) throw new Error('本轮没有返回候选图，请重试。');
-        const batch = candidates.slice(0, count);
-        const ids = batch.map(candidate => candidate.id);
-        const batchIds = new Set(ids);
-        setHistory(previous => [...batch, ...previous.filter(candidate => !batchIds.has(candidate.id))].slice(0, historyLimit));
-        setLatest(ids);
-        setSelectedId(null);
-      } finally {
-        setPending(null);
+      setLatest([]);
+      setSelectedId(null);
+      const candidates = await ipc.generateCandidates(mode, engine, prompt.trim(), count);
+      if (candidates.length === 0) throw new Error('本轮没有返回候选图，请重试。');
+      return candidates.slice(0, count);
+    }, batch => {
+      const ids = batch.map(candidate => candidate.id);
+      const batchIds = new Set(ids);
+      setHistory(previous => [...batch, ...previous.filter(candidate => !batchIds.has(candidate.id))].slice(0, historyLimit));
+      setLatest(ids);
+      if (batch.length < count) {
+        setRetry(previous => ({ ...previous, frame: true }));
+        setNotice({ message: `已收到 ${batch.length}/${count} 张，可先挑图。同一选框和参数重试只补下载，失效链接无法恢复。`, error: false });
       }
     });
   }
@@ -242,31 +300,54 @@ export function App() {
     });
   }
 
-  function renderArtwork(operation: ArtworkTask['operation']) {
-    const result = artwork?.operation === operation ? artwork.result : null;
+  function renderArtwork(operation: ArtworkTask['operation'], active: boolean) {
+    const prepared = artwork?.task.operation === operation ? artwork : null;
+    const ready = status.connection === 'ready' && !confirmCanvas;
     return (
       <div className="generation-scroll">
-        <ArtworkPanel key={operation} operation={operation} ready={status.connection === 'ready' && !confirmCanvas}
-          busy={!!busy} result={result} onGenerate={task => void run('正在生成预览…', async () => {
-            setArtwork({ operation, result: await ipc.generateArtwork(task) });
-            setNotice({ message: '预览已生成。确认后才会写入 CorelDRAW。', error: false });
-          })}
-          onApply={() => {
-            if (!result) return;
-            void run('正在写入 CorelDRAW…', async () => {
-              await ipc.applyArtwork(result.id);
+        <ArtworkPanel key={operation} operation={operation} active={active && !collapsed && !settingsOpen && !previewId}
+          ready={ready} busy={!!busy} retry={!!retry[operation]} artwork={prepared}
+          onGenerate={task => {
+            if (!ready) return;
+            runGeneration(operation, '正在生成预览…', async () => {
               setArtwork(null);
-              setNotice({ message: '已写入 CorelDRAW，按 Ctrl+Z 可撤销。', error: false });
+              return ipc.generateArtwork(task);
+            }, result => {
+              setArtwork({ task, result });
+              setNotice({ message: '预览已生成。确认后才会写入 CorelDRAW。', error: false });
+            });
+          }}
+          onApply={task => {
+            if (!ready || !prepared || !sameArtworkTask(prepared.task, task)) return;
+            void run('正在写入 CorelDRAW…', async () => {
+              const session = accountSession.current;
+              try {
+                await ipc.applyArtwork(prepared.result.id);
+                if (session !== accountSession.current) return;
+                setArtwork(null);
+                setNotice({ message: '已写入 CorelDRAW，按 Ctrl+Z 可撤销。', error: false });
+              } catch (failure) {
+                if (session !== accountSession.current) return;
+                const code = errorCode(failure);
+                if (code === -32005 || code === -32006) {
+                  setArtwork(null);
+                  setNeedsCanvasCheck(true);
+                }
+                throw failure;
+              }
             });
           }} />
-        {busy && <p role="status">{busy}</p>}
+        {busy && !generation && <p role="status">{busy}</p>}
         {notice && <p role={notice.error ? 'alert' : 'status'}>{notice.message}</p>}
-        {confirmCanvas && <button type="button" className="action" disabled={!!busy}
-          onClick={() => void run('正在清空候选…', async () => {
-            await ipc.discard();
-            clearCandidates();
-          })}>已检查画布，清空候选</button>}
-        {status.connection !== 'ready' && <p>请在设置中连接店员账号。</p>}
+        {confirmCanvas && <div className="canvas-check">
+          <p role="alert">写入结果待确认。请先在 CorelDRAW 检查画布。</p>
+          <button type="button" className="action" disabled={!!busy}
+            onClick={() => void run('正在清空候选…', async () => {
+              await ipc.discard();
+              clearCandidates();
+            })}>已检查画布，清空候选</button>
+        </div>}
+        {status.connection !== 'ready' && <p>{generationHint(status.connection, null, 'frame', 'nanobanana')}</p>}
       </div>
     );
   }
@@ -278,22 +359,27 @@ export function App() {
         onSnap={() => void control(() => setSnap(statusRef.current.snap === 'disabled', true))}
         onSettings={() => { setSettingsNotice(null); setSettingsOpen(true); }}
         onClose={() => void control(() => getCurrentWindow().close())} />
-      {!collapsed && (
-        <main id="workspace" className="workspace">
-          <WorkflowTabs active={activeTab} onChange={tab => { setActiveTab(tab); setNotice(null); }} />
-          {workflowTabs.map(({ id }) => (
-            <section className="workflow-panel" key={id} id={`panel-${id}`} role="tabpanel"
-              aria-labelledby={`tab-${id}`} hidden={activeTab !== id} tabIndex={0}>
-              {activeTab !== id ? null : id === 'generate' && cutout ? (
-                <>
+      <main id="workspace" className="workspace" hidden={collapsed}>
+        <WorkflowTabs active={activeTab} onChange={tab => { setActiveTab(tab); setNotice(null); }} />
+        {generation && <div className="generation-progress-bar">
+          <p role="status">{generation === 'cancelling' ? '正在取消任务…' : busy}</p>
+          <button type="button" className="action" disabled={generation === 'cancelling'}
+            onClick={cancelGeneration}>取消生成 / 下载</button>
+          {cancelError && <p className="generation-cancel-error" role="alert">{cancelError}</p>}
+        </div>}
+        {workflowTabs.map(({ id }) => (
+          <section className="workflow-panel" key={id} id={`panel-${id}`} role="tabpanel"
+            aria-labelledby={`tab-${id}`} hidden={activeTab !== id} tabIndex={0}>
+            {id === 'generate' ? (
+              <>
+                <div className="workflow-panel" hidden={!cutout}>
                   <button type="button" className="action artwork-back" disabled={!!busy}
                     onClick={() => { setCutout(false); setNotice(null); }}>返回框内底图</button>
-                  {renderArtwork('cutout')}
-                </>
-              ) : id === 'generate' ? (
-                <>
+                  {renderArtwork('cutout', activeTab === id && cutout)}
+                </div>
+                <div className="workflow-panel" hidden={cutout}>
                   <div className="generation-scroll">
-                    <FrameGenPanel connection={status.connection} frame={frame} busy={!!busy}
+                    <FrameGenPanel connection={status.connection} frame={frame} busy={!!busy || confirmCanvas} retry={!!retry.frame}
                       mode={mode} engine={engine} count={count} prompt={prompt} onMode={setMode}
                       onEngine={value => { setEngine(value); setCount(modelDefaultCount(value)); }}
                       onCount={setCount} onPrompt={setPrompt} onGenerate={generate}
@@ -304,7 +390,7 @@ export function App() {
                       onShowLatest={() => { setSelectedId(null); setNotice(null); }} />
                   </div>
                   <footer className="placement-footer">
-                    {busy && !pending && <p role="status">{busy}</p>}
+                    {busy && !generation && <p role="status">{busy}</p>}
                     {notice && <p role={notice.error ? 'alert' : 'status'}>
                       {notice.error && <span className="status-dot error" aria-hidden="true" />}
                       {notice.message}
@@ -336,13 +422,13 @@ export function App() {
                       置入当前 CDR 选框 <span>（自动转 CMYK）</span>
                     </button>
                   </footer>
-                </>
-              ) : id === 'upscale' ? renderArtwork('upscale')
-                : id === 'vector' ? renderArtwork('vector_cleanup') : <PendingPanel tab={id} />}
-            </section>
-          ))}
-        </main>
-      )}
+                </div>
+              </>
+            ) : id === 'upscale' ? renderArtwork('upscale', activeTab === id)
+              : id === 'vector' ? renderArtwork('vector_cleanup', activeTab === id) : <PendingPanel tab={id} />}
+          </section>
+        ))}
+      </main>
       {preview && <CandidateLightbox key={preview.id} candidate={preview} onClose={() => setPreviewId(null)} />}
       {settingsOpen && (
         <SettingsDrawer connection={status.connection} topmost={topmost} busy={busy} notice={settingsNotice}

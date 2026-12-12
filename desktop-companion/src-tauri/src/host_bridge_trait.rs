@@ -46,11 +46,22 @@ pub struct Selection {
     pub bitmap_aspect_ratio: Option<String>,
     #[serde(default, rename = "bitmapDpi")]
     pub bitmap_dpi: Option<i32>,
+    #[serde(rename = "pageIndex")]
+    pub page_index: u32,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DocumentContext {
+    pub document_id: String,
+    pub page_index: u32,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ImportPowerclipParams {
+    #[serde(flatten)]
+    pub target: DocumentContext,
     pub image_path: String,
     pub target_frame_id: Option<String>,
 }
@@ -71,6 +82,8 @@ pub struct CutlinePoint {
 
 #[derive(Debug, Deserialize, Serialize)]
 pub struct ImportCutlineParams {
+    #[serde(flatten)]
+    pub target: DocumentContext,
     #[serde(rename = "imagePath")]
     pub image_path: String,
     #[serde(rename = "cutlinePoints_mm")]
@@ -91,8 +104,8 @@ pub struct CutlineResult {
 pub struct ReplaceBitmapParams {
     pub old_bitmap_id: String,
     pub new_image_path: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub document_id: Option<String>,
+    #[serde(flatten)]
+    pub target: DocumentContext,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -105,6 +118,9 @@ pub struct ReplaceBitmapResult {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TraceBitmapParams {
+    #[serde(flatten)]
+    pub target: DocumentContext,
+    pub source_shape_id: String,
     pub image_path: String,
     pub style: String,
 }
@@ -188,6 +204,11 @@ type BridgeResult<T> = Result<T, BridgeError>;
 
 #[async_trait]
 pub trait HostBridge: Send + Sync {
+    fn write_pending(&self) -> bool { false }
+
+    async fn inspect_document(&self) -> BridgeResult<DocumentContext> {
+        Err(BridgeError::not_implemented())
+    }
     async fn inspect_selection(&self, params: InspectSelectionParams) -> BridgeResult<Selection>;
     async fn import_and_powerclip(&self, params: ImportPowerclipParams) -> BridgeResult<PowerclipResult>;
 
@@ -310,12 +331,21 @@ mod windows {
     pub struct WindowsHost {
         executable: PathBuf,
         request_id: AtomicU64,
-        session: Mutex<Option<Session>>,
+        session: std::sync::Arc<Mutex<Option<Session>>>,
+        writing: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    }
+
+    struct WriteGuard(std::sync::Arc<std::sync::atomic::AtomicBool>);
+
+    impl Drop for WriteGuard {
+        fn drop(&mut self) {
+            self.0.store(false, Ordering::Release);
+        }
     }
 
     impl WindowsHost {
         pub fn new(executable: PathBuf) -> Self {
-            Self { executable, request_id: AtomicU64::new(1), session: Mutex::new(None) }
+            Self { executable, request_id: AtomicU64::new(1), session: Default::default(), writing: Default::default() }
         }
 
         async fn rpc<P: Serialize + Send, T: DeserializeOwned>(
@@ -326,7 +356,8 @@ mod windows {
                 .map_err(|_| BridgeError::transport_failed())?;
             request.push(b'\n');
 
-            let mut slot = self.session.lock().await;
+            let mut slot = timeout(RPC_TIMEOUT, self.session.clone().lock_owned()).await
+                .map_err(|_| BridgeError::unavailable())?;
             if slot.as_mut().is_some_and(|live| !live.process.running()) {
                 *slot = None;
             }
@@ -334,22 +365,43 @@ mod windows {
                 Some(live) => live,
                 None => Session::spawn(&self.executable)?,
             };
-            // Until a complete, correlated reply arrives, dropping this future also drops the pipe.
-            let response = timeout(RPC_TIMEOUT, session.exchange(&request, &id)).await
-                .map_err(|_| BridgeError::transport_failed())??;
-            if let Some(error) = response.error {
+            // Timing out a write must not kill the sidecar inside BeginCommandGroup.
+            // Keep exclusive ownership until it finishes; never replay an uncertain write.
+            let response = if method.starts_with("inspect_") {
+                let response = timeout(RPC_TIMEOUT, session.exchange(&request, &id)).await
+                    .map_err(|_| BridgeError::transport_failed())??;
                 *slot = Some(session);
+                response
+            } else {
+                self.writing.store(true, Ordering::Release);
+                let writing = WriteGuard(self.writing.clone());
+                let exchange = tokio::spawn(async move {
+                    let _writing = writing;
+                    let response = session.exchange(&request, &id).await?;
+                    drop(_writing);
+                    *slot = Some(session);
+                    Ok::<_, BridgeError>(response)
+                });
+                timeout(RPC_TIMEOUT, exchange).await.map_err(|_| BridgeError::transport_failed())?
+                    .map_err(|_| BridgeError::transport_failed())??
+            };
+            if let Some(error) = response.error {
                 return Err(error);
             }
             let result = serde_json::from_value(response.result.ok_or_else(BridgeError::transport_failed)?)
                 .map_err(|_| BridgeError::transport_failed())?;
-            *slot = Some(session);
             Ok(result)
         }
     }
 
     #[async_trait]
     impl HostBridge for WindowsHost {
+        fn write_pending(&self) -> bool { self.writing.load(Ordering::Acquire) }
+
+        async fn inspect_document(&self) -> BridgeResult<DocumentContext> {
+            self.rpc("inspect_document", serde_json::json!({})).await
+        }
+
         async fn inspect_selection(&self, params: InspectSelectionParams) -> BridgeResult<Selection> {
             self.rpc("inspect_selection", params).await
         }

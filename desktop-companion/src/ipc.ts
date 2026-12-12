@@ -47,6 +47,7 @@ export interface ArtworkSource {
   pixelWidth: number;
   pixelHeight: number;
   dpi: number | null;
+  previewUrl?: string | null;
 }
 
 export interface PowerclipResult {
@@ -76,6 +77,7 @@ export const ipc = {
   inspect: () => invoke<Frame>('inspect_frame'),
   generateCandidates: (mode: Mode, engine: Engine, prompt: string, count: CandidateCount) =>
     invoke<Candidate[]>('generate_candidates', { mode, engine, prompt, count }),
+  cancelGeneration: () => invoke<void>('cancel_generation'),
   candidateImage: (id: string) => invoke<ArrayBuffer>('get_candidate_image', { id }),
   placeCandidate: (id: string) => invoke<PowerclipResult>('place_candidate', { id }),
   inspectArtworkSource: () => invoke<ArtworkSource>('inspect_artwork_source'),

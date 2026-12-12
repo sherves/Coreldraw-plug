@@ -5,12 +5,13 @@ mod credentials;
 mod host_bridge_trait;
 mod prepress;
 mod range_downloader;
+mod source_preview;
 mod tunnel_daemon;
 mod window_snap;
 mod workflow;
 
 use std::{
-    fmt, fs, io::Read, path::PathBuf, sync::Mutex as WindowMutex, time::Duration,
+    fmt, fs, io::Read, path::PathBuf, sync::{Arc, Mutex as WindowMutex}, time::Duration,
 };
 
 use credentials::AdminLock;
@@ -22,7 +23,8 @@ use tauri::{
 };
 use tokio::sync::{watch, Mutex};
 use window_snap::{Dock, SnapStatus};
-use workflow::{ArtworkResult, ArtworkSource, ArtworkTask, Candidate, Connection, Engine, Frame, Mode, Overrides, Status, Workflow};
+use workflow::{ArtworkResult, ArtworkTask, Candidate, Connection, Engine, Frame, Mode, Overrides, Status, Workflow};
+use source_preview::{PreviewCache, SourcePreview};
 use zeroize::Zeroizing;
 
 pub type AppResult<T> = Result<T, AppError>;
@@ -58,6 +60,11 @@ impl std::error::Error for AppError {}
 impl From<BridgeError> for AppError {
     fn from(error: BridgeError) -> Self {
         let message = match error.code {
+            -32001 if error.data.as_ref().and_then(|d| d.get("kind")).and_then(|v| v.as_str())
+                .is_some_and(|v| matches!(v, "document-mismatch" | "selection-changed")) =>
+                "文档、页面或选中对象已变化。请切回原稿再试。",
+            -32602 if error.data.as_ref().and_then(|d| d.get("kind")).and_then(|v| v.as_str()) == Some("invalid-bitmap") =>
+                "图片格式、尺寸或透明边缘不符合要求，请检查原图。",
             -32001 => "请在 CorelDRAW 中选中图框。",
             -32002 => "请打开 CorelDRAW，确认宿主边车已随应用安装。",
             -32003 if error.message == "not-implemented-in-phase1" => "当前阶段暂不支持此操作。",
@@ -72,8 +79,10 @@ impl From<BridgeError> for AppError {
 }
 
 struct AppState {
+    preview: Mutex<PreviewCache>,
+    cancel: watch::Sender<()>,
     workflow: Mutex<Workflow>,
-    host: Box<dyn HostBridge>,
+    host: Arc<dyn HostBridge>,
     admin: Mutex<AdminLock>,
     dock: Dock,
     layout: WindowMutex<WindowLayout>,
@@ -119,10 +128,11 @@ impl WindowLayout {
             let size = monitor.size();
             let x = i64::from(bounds.x) - i64::from(position.x);
             let y = i64::from(bounds.y) - i64::from(position.y);
-            if x >= 0 && y >= 0 && x + 120 < i64::from(size.width) && y + 48 < i64::from(size.height) {
+            let scale = monitor.scale_factor();
+            let width = bounds.width.clamp(360.0, (f64::from(size.width) / scale).max(360.0));
+            let visible = (x + (width * scale) as i64).min(i64::from(size.width)) - x.max(0);
+            if visible >= (120.0 * scale) as i64 && y >= 0 && y + (40.0 * scale) as i64 <= i64::from(size.height) {
                 window.set_position(PhysicalPosition::new(bounds.x, bounds.y))?;
-                let scale = monitor.scale_factor();
-                let width = bounds.width.clamp(360.0, (f64::from(size.width) / scale).max(360.0));
                 let height = bounds.height.clamp(560.0, (f64::from(size.height) / scale).max(560.0));
                 window.set_size(LogicalSize::new(width, height))?;
                 break;
@@ -227,8 +237,13 @@ async fn connect_staff(state: State<'_, AppState>, token: String) -> AppResult<(
 
 #[tauri::command]
 async fn disconnect_staff(state: State<'_, AppState>) -> AppResult<()> {
+    state.cancel.send_replace(());
     let mut workflow = state.workflow.lock().await;
+    if state.host.write_pending() {
+        return Err(AppError::new("CorelDRAW 仍在写入，请等待完成后再退出账号。"));
+    }
     workflow.sign_out();
+    state.preview.lock().await.clear();
     state.status.send_replace(workflow.snapshot());
     Ok(())
 }
@@ -240,11 +255,30 @@ async fn inspect_frame(state: State<'_, AppState>) -> AppResult<Frame> {
 }
 
 #[tauri::command]
+fn cancel_generation(state: State<'_, AppState>) {
+    state.cancel.send_replace(());
+}
+
+// The cancellation channel is independent of the workflow mutex. Never race a CDR write.
+async fn cancellable<T>(mut signal: watch::Receiver<()>, job: impl std::future::Future<Output = AppResult<T>>) -> AppResult<T> {
+    use std::{future::{poll_fn, Future}, pin::pin, task::Poll};
+    let mut cancelled = pin!(signal.changed());
+    let mut job = pin!(job);
+    poll_fn(|cx| {
+        if cancelled.as_mut().poll(cx).is_ready() {
+            return Poll::Ready(Err(AppError::new("已停止等待。云端可能已受理，请核对后再生成。")));
+        }
+        job.as_mut().poll(cx)
+    }).await
+}
+
+#[tauri::command]
 async fn generate_candidates(
     state: State<'_, AppState>, mode: Mode, engine: Engine, prompt: String, count: usize,
 ) -> AppResult<Vec<Candidate>> {
+    let signal = state.cancel.subscribe();
     let mut workflow = state.workflow.lock().await;
-    let result = workflow.generate(state.host.as_ref(), mode, engine, prompt, count).await;
+    let result = cancellable(signal, workflow.generate(state.host.as_ref(), mode, engine, prompt, count)).await;
     state.status.send_replace(workflow.snapshot());
     result
 }
@@ -264,15 +298,19 @@ async fn place_candidate(state: State<'_, AppState>, id: String) -> AppResult<Po
 }
 
 #[tauri::command]
-async fn inspect_artwork_source(state: State<'_, AppState>) -> AppResult<ArtworkSource> {
+async fn inspect_artwork_source(state: State<'_, AppState>) -> AppResult<SourcePreview> {
     let _workflow = state.workflow.lock().await;
-    workflow::inspect_source(state.host.as_ref()).await
+    state.preview.lock().await.inspect(state.host.as_ref()).await
 }
 
 #[tauri::command]
 async fn generate_artwork(state: State<'_, AppState>, task: ArtworkTask) -> AppResult<ArtworkResult> {
+    let signal = state.cancel.subscribe();
     let mut workflow = state.workflow.lock().await;
-    workflow.generate_artwork(state.host.as_ref(), task).await
+    let expected = state.preview.lock().await.selected();
+    let result = cancellable(signal, workflow.generate_artwork(state.host.clone(), task, expected)).await;
+    state.status.send_replace(workflow.snapshot());
+    result
 }
 
 #[tauri::command]
@@ -284,6 +322,7 @@ async fn get_artwork_image(state: State<'_, AppState>, id: String, reference: bo
 #[tauri::command]
 async fn apply_artwork(state: State<'_, AppState>, id: String) -> AppResult<serde_json::Value> {
     let mut workflow = state.workflow.lock().await;
+    state.preview.lock().await.clear();
     let result = workflow.apply_artwork(state.host.as_ref(), &id).await;
     state.status.send_replace(workflow.snapshot());
     result
@@ -292,6 +331,10 @@ async fn apply_artwork(state: State<'_, AppState>, id: String) -> AppResult<serd
 #[tauri::command]
 async fn discard_image(state: State<'_, AppState>) -> AppResult<()> {
     let mut workflow = state.workflow.lock().await;
+    if state.host.write_pending() {
+        return Err(AppError::new("CorelDRAW 仍在写入，请等待完成后再清空。"));
+    }
+    state.preview.lock().await.clear();
     workflow.discard();
     state.status.send_replace(workflow.snapshot());
     Ok(())
@@ -343,15 +386,17 @@ fn main() {
             let executable = std::env::current_exe()?;
             let binaries = executable.parent().ok_or_else(|| AppError::new("应用安装目录不可用。"))?;
             #[cfg(windows)]
-            let host = Box::new(host_bridge_trait::WindowsHost::new(binaries.join("windows-cdr-bridge.exe")));
+            let host = Arc::new(host_bridge_trait::WindowsHost::new(binaries.join("windows-cdr-bridge.exe")));
             #[cfg(not(windows))]
-            let host = Box::new(host_bridge_trait::UnavailableHost);
+            let host = Arc::new(host_bridge_trait::UnavailableHost);
 
             let workflow = Workflow::new(data.clone(), binaries.join("xray.exe"), default_icc)?;
             let (status, _) = watch::channel(workflow.snapshot());
             let layout = WindowLayout::load(data.join("window-layout.json"));
             let _ = layout.restore(&window);
             app.manage(AppState {
+                preview: Mutex::new(PreviewCache::default()),
+                cancel: watch::channel(()).0,
                 workflow: Mutex::new(workflow),
                 admin: Mutex::new(AdminLock::new(binaries.join("admin.argon2id"))),
                 host,
@@ -361,10 +406,13 @@ fn main() {
             });
             let closing_window = window.clone();
             window.on_window_event(move |event| {
-                if !matches!(event, WindowEvent::CloseRequested { .. }) {
+                let WindowEvent::CloseRequested { api, .. } = event else { return };
+                let state = closing_window.state::<AppState>();
+                if state.host.write_pending() {
+                    api.prevent_close();
                     return;
                 }
-                let state = closing_window.state::<AppState>();
+                state.cancel.send_replace(());
                 if let Ok(mut layout) = state.layout.lock() {
                     if matches!(state.dock.status(), SnapStatus::Disabled | SnapStatus::Unavailable) {
                         let _ = layout.remember(&closing_window);
@@ -379,6 +427,7 @@ fn main() {
                     tokio::time::sleep(Duration::from_secs(20)).await;
                     let state = app_handle.state::<AppState>();
                     if let Ok(mut workflow) = state.workflow.try_lock() {
+                        if state.host.write_pending() { continue; }
                         workflow.maintain_tunnel().await;
                         state.status.send_replace(workflow.snapshot());
                     };
@@ -388,7 +437,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             get_status, set_snap, set_topmost, set_collapsed, connect_staff, disconnect_staff,
-            inspect_frame, generate_candidates, get_candidate_image, place_candidate, discard_image,
+            inspect_frame, generate_candidates, cancel_generation, get_candidate_image, place_candidate, discard_image,
             inspect_artwork_source, generate_artwork, get_artwork_image, apply_artwork,
             unlock_admin, save_admin, lock_admin,
         ])
