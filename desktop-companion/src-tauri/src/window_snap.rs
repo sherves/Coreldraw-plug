@@ -74,7 +74,7 @@ mod win32 {
 
     impl Dock {
         pub fn new(window: &WebviewWindow) -> AppResult<Self> {
-            let hwnd = window.hwnd().map_err(|_| AppError::new("无法获取伴侣窗口句柄。"))?.0 as isize;
+            let hwnd = window.hwnd().map_err(|_| AppError::new("无法获取窗口句柄。"))?.0 as isize;
             let flags = Arc::new(Flags {
                 enabled: AtomicBool::new(false),
                 attached: AtomicBool::new(false),

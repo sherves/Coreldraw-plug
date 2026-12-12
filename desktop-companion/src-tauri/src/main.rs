@@ -178,7 +178,7 @@ fn get_status(state: State<'_, AppState>) -> AppStatus {
 fn set_snap(
     state: State<'_, AppState>, window: WebviewWindow, enabled: bool, restore_position: Option<bool>,
 ) -> AppResult<SnapStatus> {
-    let layout = &mut *state.layout.lock().map_err(|_| AppError::new("无法读取伴侣窗口位置。"))?;
+    let layout = &mut *state.layout.lock().map_err(|_| AppError::new("无法读取窗口位置。"))?;
     let was_pinned = matches!(state.dock.status(), SnapStatus::Attached | SnapStatus::Waiting);
     if enabled && !was_pinned {
         let _ = layout.remember(&window);
@@ -197,8 +197,8 @@ fn set_topmost(window: WebviewWindow, enabled: bool) -> AppResult<()> {
 
 #[tauri::command]
 fn set_collapsed(state: State<'_, AppState>, window: WebviewWindow, collapsed: bool) -> AppResult<()> {
-    let failed = |_| AppError::new("无法调整伴侣窗口。");
-    let mut layout = state.layout.lock().map_err(|_| AppError::new("无法读取伴侣窗口尺寸。"))?;
+    let failed = |_| AppError::new("无法调整窗口。");
+    let mut layout = state.layout.lock().map_err(|_| AppError::new("无法读取窗口尺寸。"))?;
     let minimum = LogicalSize::new(360.0, 560.0);
     if collapsed && layout.expanded_size.is_none() {
         if matches!(state.dock.status(), SnapStatus::Disabled | SnapStatus::Unavailable) {
@@ -404,7 +404,7 @@ fn main() {
 
     tauri::Builder::default()
         .setup(move |app| {
-            let window = app.get_webview_window("main").ok_or_else(|| AppError::new("伴侣窗口缺失。"))?;
+            let window = app.get_webview_window("main").ok_or_else(|| AppError::new("出图猫窗口缺失。"))?;
             #[cfg(windows)]
             {
                 use std::os::windows::io::AsRawHandle;

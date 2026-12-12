@@ -73,8 +73,8 @@ export function DockHeader({
   if (collapsed) {
     return (
       <button type="button" className="collapsed-capsule" onClick={onCollapse}
-        aria-label="展开 CDR 印前伴侣" aria-expanded={false} aria-keyshortcuts="Control+Alt+K"
-        title={`展开伴侣（${collapseShortcut}）`}>
+        aria-label="展开出图猫" aria-expanded={false} aria-keyshortcuts="Control+Alt+K"
+        title={`展开出图猫（${collapseShortcut}）`}>
         <span className={`status-dot ${state.tone}`} aria-hidden="true" />
         <span>展开</span>
         <span className="chevron" aria-hidden="true" />
@@ -88,7 +88,7 @@ export function DockHeader({
         onPointerDown={pointerDown} onPointerMove={pointerMove}
         onPointerUp={endPress} onPointerCancel={endPress} onLostPointerCapture={endPress}
         onMouseDownCapture={event => event.stopPropagation()}>
-        <h1>CDR 印前伴侣</h1>
+        <h1>出图猫</h1>
         <div className="cloud-status">
           <span className={`status-dot ${state.tone}`} aria-hidden="true" />
           <span>{state.label}</span>
@@ -102,7 +102,7 @@ export function DockHeader({
         </button>
         <button type="button" className="icon-button" onClick={onCollapse} aria-label="折叠"
           aria-expanded={true} aria-controls="workspace" aria-keyshortcuts="Control+Alt+K"
-          title={`折叠伴侣（${collapseShortcut}）`}>
+          title={`折叠出图猫（${collapseShortcut}）`}>
           <span className="chevron" aria-hidden="true" />
         </button>
         <button type="button" className="icon-button settings-button" onClick={onSettings}
@@ -110,7 +110,7 @@ export function DockHeader({
           <span aria-hidden="true">⚙︎</span>
         </button>
         <button type="button" className="icon-button close-button" onClick={onClose}
-          aria-label="关闭伴侣" title="关闭伴侣">
+          aria-label="关闭出图猫" title="关闭出图猫">
           <span aria-hidden="true">×</span>
         </button>
       </div>

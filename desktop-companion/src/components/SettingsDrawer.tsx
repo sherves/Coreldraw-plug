@@ -81,7 +81,7 @@ export function SettingsDrawer({
           <label className="checkbox-label">
             <input type="checkbox" checked={topmost} onChange={onTopmost} />始终置顶
           </label>
-          <p>伴侣聚焦时按 <kbd>{collapseShortcut}</kbd> 折叠或展开。</p>
+          <p>出图猫窗口聚焦时按 <kbd>{collapseShortcut}</kbd> 折叠或展开。</p>
         </section>
         <section className="settings-section" aria-labelledby="advanced-heading">
           <h3 id="advanced-heading">管理员</h3>
