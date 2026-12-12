@@ -8,16 +8,16 @@
 
 ## 0. 一句话现状
 
-**Phase 2 验收修复版优先使用**：5090 `D:\cdr-prepress-phase2\portable-qa1\cdr-desktop-companion.exe` 已启动，客户端和边车配套使用。海外 `phase2-qa1` 已上线，回滚目录 `/opt/gateway-overseas/release-before-phase2-qa1`。国内 OSS 尚未上线。先在该版本登录店员账号，完成生产四候选、高清、透明与矢量写回验收。见[修复复测记录](docs/acceptance/phase2-qa1.md)。
+**Phase 2 验收修复版优先使用**：5090 `D:\cdr-prepress-phase2\portable-chutumao\cdr-desktop-companion.exe`（出图猫），客户端和边车配套使用。海外 `phase2-qa1` 已上线，回滚目录 `/opt/gateway-overseas/release-before-phase2-qa1`。登录店员账号后待完成生产四候选、高清、透明与矢量写回验收。见[修复复测记录](docs/acceptance/phase2-qa1.md)。
 
 **Phase 1 主流程已在 5090 真机跑通。** 先前的 CorelDRAW 2021 已通过生产生图、四段下载和置入；现用 CorelDRAW 2020 已通过边车选框、CMYK 置入、单步撤销和另存 v14。同一台 5090 上的 CorelDRAW X4 已打开该样稿，结构、尺寸和 CMYK 位图保持一致。受控 TCP 断流续传已通过，生产线路实地闪断待测。Codex 订阅桥接尚未部署。
 
-Phase 2 按根目录 [PHASE2_UPGRADE_PLAN.md](PHASE2_UPGRADE_PLAN.md) 推进。业主已确认即梦只做私有 OSS 方案，取消海外直连试验。现有国内网关继续不经手图片：即梦资源下载与 OSS 内网上传需要独立的国内同地域执行环境，网关仅转发生成参数及短期签名链接。独立执行环境、私有桶及授权待落实。
+Phase 2 按根目录 [PHASE2_UPGRADE_PLAN.md](PHASE2_UPGRADE_PLAN.md) 推进。业主已确认即梦只做私有 OSS 方案，取消海外直连试验。成都私有桶、生命周期和 RAM 策略已创建，[配置与实测记录](docs/deployments/jimeng-oss-chengdu.md)。即梦执行器仍需独立成都运行环境、角色授权及联调。国内网关只转发生成参数和短期签名链接。
 
 - **第二波免安装版：** 5090 `D:\cdr-prepress-phase2\portable-wave2\cdr-desktop-companion.exe`，配套新版边车、Xray 和 ICC。两端 Release 构建通过。待登录新版，验证四张挑图及高清、透明、洗图从生产生图到 UI 确认置入的完整流程。旧版 `portable-resize` 已验证自由拖动、重开恢复位置、折叠/展开、拉宽到约 930 逻辑像素及吸附调色板避让。
 - **第二波 5090 实测（合成图）：** 2020 使用同一边车读取 400×300 位图，17° 旋转下选区近 1:1，源图正确为 4:3、90 dpi。普通位图及 PowerClip 内位图原位换成 800×600 CMYK，错文档请求被拒。单色/彩色 PowerTRACE 得 1/2 条闭合原生曲线，透明图 +2 mm 刀线 57 节点。五项均一次撤销。五份 `fixtures\phase2-*-v14.cdr` 的 `content/riffData.cdr` 均为 CDRE；X4 14.0.0.701 实开核验 17°/19°、CMYK、PowerClip、闭合曲线、Alpha、0.0762 mm `CutContour` 专色。证据在 `D:\cdr-prepress-phase2\logs\CDR-Phase2-BridgeSmoke-c9794b39ecb64425820558905dbf5fe7.log` 和 `CDR-Phase2-X4-02c9ec31169041ad8432846f9d7cb000.log`。2020 位图参考用 `Bitmap.SaveAs`，`SetImageData` 的空 Alpha 要传 `DispatchWrapper(null)`。非位图参考导出尚未通过 2020 COM 验证。
 - **第一波网关：** `gateway-cn` 51 项、`gateway-overseas` 25 项测试通过。海外新版已部署，同机 Nano Banana 3 一次 `8:1` 四候选请求约 38 秒，四张各取 Range 均为 206。原 release 留于 `/opt/gateway-overseas/release-before-phase2-wave1`；代理、`x-ui`、`sub-hub` 未重启。国内 OSS 纯元数据代码通过测试，未配置生产执行环境。
-- **第二波上游实测：** 用 `240 × 160` 合成图通过生产海外网关验证 Nano Banana 3 净底、4K、低于 2K 源图自动跳升至 8K，三种输出的短边分别为 1664、3328、6656 像素（`3:2`）。透明素材输出 PNG 色型 6（RGBA）。国内执行器代码位于 [dreamina-oss-executor](dreamina-oss-executor/)，已离线验证 OSS SDK 签名、四张图及失败清理；尚无真实桶/权限/部署环境。
+- **第二波上游实测：** 用 `240 × 160` 合成图通过生产海外网关验证 Nano Banana 3 净底、4K、低于 2K 源图自动跳升至 8K，三种输出的短边分别为 1664、3328、6656 像素（`3:2`）。透明素材输出 PNG 色型 6（RGBA）。国内执行器代码位于 [dreamina-oss-executor](dreamina-oss-executor/)，已离线验证 OSS SDK 签名、四张图及失败清理，真实执行器待部署。
 
 ---
 
@@ -65,7 +65,7 @@ Phase 2 按根目录 [PHASE2_UPGRADE_PLAN.md](PHASE2_UPGRADE_PLAN.md) 推进。�
 | desktop-companion（Tauri v2 客户端） | Windows x64 免安装版与 NSIS 构建通过；生产隧道、生图、下载、转 CMYK 与置入通过 | `1e0c11e`、`10c7de0` | 同上及海外机 `cdr-gateway.service` 日志 |
 | Codex 订阅桥接调研（W11） | 📐 设计完成（推荐 CLIProxyAPI v8.1.20 + 三账号轮换） | `1e0c11e` | `docs/surveys/codex-sub-image-bridge.md` |
 
-> 即梦入口暂关不阻塞使用：客户端生图改走海外 **Nano Banana 3**（已实测出图）。待即梦 CLI 更新提供直链后，仅改配置即可重开。
+> 即梦入口暂关不阻塞使用：客户端生图改走海外 **Nano Banana 3**（已实测出图）。即梦按独立执行器 + OSS 方案验收后再开放。
 
 ---
 
