@@ -114,6 +114,7 @@ internal static class Program
 
     private static object Dispatch(IHostBridge bridge, string method, JsonElement parameters) => method switch
     {
+        "inspect_document" => bridge.InspectDocument(),
         "inspect_selection" => bridge.InspectSelection(ReadParams<InspectSelectionRequest>(parameters)),
         "import_and_powerclip" => bridge.ImportAndPowerClip(ReadParams<ImportAndPowerClipRequest>(parameters)),
         "import_transparent_with_cutline" => bridge.ImportTransparentWithCutline(ReadParams<ImportTransparentWithCutlineRequest>(parameters)),

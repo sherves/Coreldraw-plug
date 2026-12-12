@@ -4,13 +4,14 @@ import asyncio
 import base64
 import json
 from collections.abc import AsyncIterator
+from functools import partial
 
 import anyio
 import httpx
 
 from .config import Settings
 from .errors import GatewayError
-from .image_formats import source_short_edge
+from .image_formats import Dimensions, source_dimensions
 from .models import GenerateRequest, Resolution
 from .stream_cache import CacheEntry, OpenImage, StreamCache
 from .upstream_images import save_provider_response
@@ -29,6 +30,9 @@ CAPABILITIES = {
 }
 GEMINI_IMAGE_PATH = ("candidates", None, "content", "parts", None, "inlineData", "data")
 MIN_DIRECT_8K_SHORT_EDGE = 2048
+# Include UHD sizes and retain the provider's wider canvases within each tier.
+UPSCALE_MIN_LONG_EDGE = {"2K": 2048, "4K": 3840, "8K": 7680}
+UPSCALE_NEXT_TIER = {"2K": "4K", "4K": "8K"}
 VECTOR_PROMPTS = {
     "monochrome": (
         "Reconstruct this artwork for laser cutting and vector tracing. Use only pure black "
@@ -49,6 +53,27 @@ UPSCALE_PROMPTS = {
 
 def _json(value: object) -> bytes:
     return json.dumps(value, ensure_ascii=True, separators=(",", ":")).encode()
+
+
+def _reaches_upscale_tier(width: int, height: int, resolution: Resolution) -> bool:
+    minimum = UPSCALE_MIN_LONG_EDGE[resolution]
+    # A long but very thin result may still belong to the preceding tier.
+    return max(width, height) >= minimum and 2 * width * height >= minimum**2
+
+
+def _check_upscale_dimensions(
+    width: int, height: int, *, resolution: Resolution, aspect: Dimensions,
+) -> None:
+    next_tier = UPSCALE_NEXT_TIER.get(resolution)
+    if not _reaches_upscale_tier(width, height, resolution) or (
+        next_tier and _reaches_upscale_tier(width, height, next_tier)
+    ):
+        raise ValueError("Image dimensions do not match the upscale tier")
+    # Allow up to 2% deviation for the provider's dimension rounding.
+    aspect_width, aspect_height = aspect
+    scaled_width, expected_width = width * aspect_height, height * aspect_width
+    if 100 * abs(scaled_width - expected_width) > 2 * expected_width:
+        raise ValueError("Image dimensions do not match the upscale aspect ratio")
 
 
 class NanoBananaAdapter:
@@ -156,11 +181,16 @@ class NanoBananaAdapter:
         entries: list[CacheEntry],
     ) -> None:
         instructions = UPSCALE_PROMPTS[request.upscale_style or "preserve"]
+        dimensions = await source_dimensions(source)
+        aspect = dimensions
+        if request.aspect_ratio:
+            width, height = request.aspect_ratio.split(":")
+            aspect = int(width), int(height)
         target = request.model_copy(update={
             "prompt": f"Re-render in {resolution} for print. {instructions}\n{request.prompt}",
         })
-        if resolution != "8K" or await source_short_edge(source) >= MIN_DIRECT_8K_SHORT_EDGE:
-            await self._render(target, resolution, entries, source)
+        if resolution != "8K" or min(dimensions) >= MIN_DIRECT_8K_SHORT_EDGE:
+            await self._render(target, resolution, entries, source, expected_aspect=aspect)
             return
 
         reference = request.model_copy(update={
@@ -168,9 +198,9 @@ class NanoBananaAdapter:
         })
         intermediate: list[CacheEntry] = []
         try:
-            await self._render(reference, "2K", intermediate, source)
+            await self._render(reference, "2K", intermediate, source, expected_aspect=aspect)
             async with self.cache.open(intermediate[0].cache_id) as redrawn_source:
-                await self._render(target, "8K", entries, redrawn_source)
+                await self._render(target, "8K", entries, redrawn_source, expected_aspect=aspect)
         finally:
             with anyio.CancelScope(shield=True):
                 for entry in intermediate:
@@ -178,7 +208,7 @@ class NanoBananaAdapter:
 
     async def _render(
         self, request: GenerateRequest, resolution: Resolution, entries: list[CacheEntry],
-        source: OpenImage | None = None,
+        source: OpenImage | None = None, *, expected_aspect: Dimensions | None = None,
     ) -> None:
         url, headers = self._target()
         image_config = {"imageSize": resolution}
@@ -213,5 +243,11 @@ class NanoBananaAdapter:
 
         headers["Content-Type"] = "application/json"
         headers["Content-Length"] = str(len(prefix) + encoded_size + len(suffix))
+        check_dimensions = None if expected_aspect is None else partial(
+            _check_upscale_dimensions, resolution=resolution, aspect=expected_aspect,
+        )
         async with self.client.stream("POST", url, headers=headers, content=body()) as response:
-            entries.extend(await save_provider_response(response, self.cache, GEMINI_IMAGE_PATH, max_images=1))
+            entries.extend(await save_provider_response(
+                response, self.cache, GEMINI_IMAGE_PATH, max_images=1,
+                require_alpha=request.background == "transparent", check_dimensions=check_dimensions,
+            ))

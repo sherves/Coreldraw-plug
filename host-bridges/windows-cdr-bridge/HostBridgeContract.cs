@@ -5,6 +5,7 @@ namespace WindowsCdrBridge;
 
 internal interface IHostBridge
 {
+    DocumentContext InspectDocument();
     InspectSelectionResult InspectSelection(InspectSelectionRequest request);
     ImportAndPowerClipResult ImportAndPowerClip(ImportAndPowerClipRequest request);
     ImportTransparentWithCutlineResult ImportTransparentWithCutline(ImportTransparentWithCutlineRequest request);
@@ -29,9 +30,12 @@ internal sealed record InspectSelectionResult(
     int? PixelWidth,
     int? PixelHeight,
     string? BitmapAspectRatio,
-    int? BitmapDpi);
+    int? BitmapDpi,
+    int PageIndex);
 
-internal sealed record ImportAndPowerClipRequest(string ImagePath, string? TargetFrameId = null);
+internal sealed record DocumentContext(string DocumentId, int PageIndex);
+internal sealed record ImportAndPowerClipRequest(string ImagePath, string? TargetFrameId = null,
+    string? DocumentId = null, int? PageIndex = null);
 internal sealed record ImportAndPowerClipResult(bool Placed, string PowerClipId, string UndoGroupId);
 
 internal sealed record ImportTransparentWithCutlineRequest(
@@ -39,16 +43,19 @@ internal sealed record ImportTransparentWithCutlineRequest(
     [property: JsonPropertyName("cutlinePoints_mm")] CutlinePoint[] CutlinePoints,
     [property: JsonPropertyName("bleed_mm")] double Bleed = 2,
     [property: JsonPropertyName("targetWidth_mm")] double? TargetWidth = null,
-    [property: JsonPropertyName("targetHeight_mm")] double? TargetHeight = null);
+    [property: JsonPropertyName("targetHeight_mm")] double? TargetHeight = null,
+    string? DocumentId = null, int? PageIndex = null);
 
 internal sealed record CutlinePoint(
     [property: JsonPropertyName("x_mm")] double X,
     [property: JsonPropertyName("y_mm")] double Y);
 
 internal sealed record ImportTransparentWithCutlineResult(string GroupId, int CutlineNodeCount, string UndoGroupId);
-internal sealed record ReplaceBitmapInPlaceRequest(string OldBitmapId, string NewImagePath, string? DocumentId = null);
+internal sealed record ReplaceBitmapInPlaceRequest(string OldBitmapId, string NewImagePath, string? DocumentId = null,
+    int? PageIndex = null);
 internal sealed record ReplaceBitmapInPlaceResult(bool Replaced, string UndoGroupId);
-internal sealed record TraceCleanBitmapRequest(string ImagePath, string Style);
+internal sealed record TraceCleanBitmapRequest(string ImagePath, string Style,
+    string? DocumentId = null, int? PageIndex = null, string? SourceShapeId = null);
 internal sealed record TraceCleanBitmapResult(string GroupId, int CurveCount, string UndoGroupId);
 internal sealed record AssembleEditablePosterRequest(
     string BackgroundImagePath, ForegroundLayer[] ForegroundLayers, PosterText[] Texts);

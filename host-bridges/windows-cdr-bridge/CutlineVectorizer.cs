@@ -26,6 +26,7 @@ internal readonly record struct CubicSegment(CutPoint Start, CutPoint Control1, 
 
 internal static class CutlineVectorizer
 {
+    internal const byte ForegroundAlphaThreshold = 128;
     private const int MinNodes = 30;
     private const int MaxNodes = 150;
     private const int GridEdge = 1400;
@@ -52,7 +53,7 @@ internal static class CutlineVectorizer
             segments.Add(new(start, new(points[index].X, points[index].Y), new(points[index + 1].X, points[index + 1].Y), end));
             start = end;
         }
-        return ValidateAndSubdivide(segments);
+        return ValidateAndSubdivide(segments, validateLegacyCurves: true);
     }
 
     public static List<CubicSegment> FromAlpha(byte[] alpha, int pixelWidth, int pixelHeight,
@@ -78,7 +79,7 @@ internal static class CutlineVectorizer
             {
                 double imageX = (x + 0.5 - width / 2d) * pitch / widthMm + 0.5;
                 if (imageX is >= 0 and < 1)
-                    mask[y * width + x] = alpha[sourceRow + (int)(imageX * pixelWidth)] >= 128;
+                    mask[y * width + x] = alpha[sourceRow + (int)(imageX * pixelWidth)] >= ForegroundAlphaThreshold;
             }
         }
         if (!Array.Exists(mask, value => value))
@@ -340,10 +341,12 @@ internal static class CutlineVectorizer
         return points.Where((_, index) => retained[index]).ToList();
     }
 
-    private static List<CubicSegment> ValidateAndSubdivide(List<CubicSegment> segments)
+    private static List<CubicSegment> ValidateAndSubdivide(List<CubicSegment> segments, bool validateLegacyCurves = false)
     {
         if (segments.Any(segment => (segment.End - segment.Start).LengthSquared < 1e-12))
             throw Invalid("The cutline contains a zero-length segment.");
+        if (validateLegacyCurves)
+            ValidateLegacyCurves(segments);
         while (segments.Count < MinNodes)
         {
             int longest = 0;
@@ -394,6 +397,125 @@ internal static class CutlineVectorizer
             Flatten(right, depth + 1);
         }
     }
+
+    private static void ValidateLegacyCurves(List<CubicSegment> segments)
+    {
+        const int maxDepth = 64;
+        int remainingChecks = 200000;
+        foreach (var segment in segments)
+            CheckSimple(segment, 0);
+        for (int i = 0; i < segments.Count; i++)
+        for (int j = i + 1; j < segments.Count; j++)
+        {
+            if (i == 0 && j == segments.Count - 1)
+                CheckPair(segments[j], segments[i], sharedJoin: true, depth: 0);
+            else
+                CheckPair(segments[i], segments[j], sharedJoin: j == i + 1, depth: 0);
+        }
+
+        void CheckSimple(CubicSegment curve, int depth)
+        {
+            // The projected derivative is quadratic in Bernstein form. Nonnegative endpoint
+            // coefficients and middle >= -sqrt(first * last) make the projection monotone.
+            var chord = curve.End - curve.Start;
+            double first = (curve.Control1 - curve.Start).Dot(chord);
+            double middle = (curve.Control2 - curve.Control1).Dot(chord);
+            double last = (curve.End - curve.Control2).Dot(chord);
+            if (chord.LengthSquared > 0 && first >= 0 && last >= 0 && (middle >= 0 || middle * middle <= first * last))
+                return;
+
+            RequireBudget(depth);
+            var (left, right) = curve.Split();
+            CheckSimple(left, depth + 1);
+            CheckSimple(right, depth + 1);
+            CheckPair(left, right, sharedJoin: true, depth: 0);
+        }
+
+        void CheckPair(CubicSegment a, CubicSegment b, bool sharedJoin, int depth)
+        {
+            RequireBudget(depth);
+            var ax = Project(a, a.Start, new(1, 0));
+            var bx = Project(b, a.Start, new(1, 0));
+            if (Disjoint(ax, bx))
+                return;
+            var ay = Project(a, a.Start, new(0, 1));
+            var by = Project(b, a.Start, new(0, 1));
+            if (Disjoint(ay, by))
+                return;
+
+            // Every projection of a cubic stays within the range of its control points.
+            // Chord normals also separate long, nearly parallel pieces with overlapping boxes.
+            var normalA = Normal(a.End - a.Start);
+            var normalB = Normal(b.End - b.Start);
+            if (Disjoint(Project(a, a.Start, normalA), Project(b, a.Start, normalA)) ||
+                Disjoint(Project(a, a.Start, normalB), Project(b, a.Start, normalB)) ||
+                (sharedJoin && SeparatedAtJoin(a, b)))
+                return;
+
+            double sizeA = Math.Max(ax.Max - ax.Min, ay.Max - ay.Min);
+            double sizeB = Math.Max(bx.Max - bx.Min, by.Max - by.Min);
+            if (sizeA >= sizeB)
+            {
+                var (left, right) = a.Split();
+                CheckPair(left, b, sharedJoin: false, depth: depth + 1);
+                CheckPair(right, b, sharedJoin, depth + 1);
+            }
+            else
+            {
+                var (left, right) = b.Split();
+                CheckPair(a, left, sharedJoin, depth + 1);
+                CheckPair(a, right, sharedJoin: false, depth: depth + 1);
+            }
+        }
+
+        void RequireBudget(int depth)
+        {
+            if (depth >= maxDepth || --remainingChecks < 0)
+                throw Invalid("The cutline intersects itself or has curves too close to validate.");
+        }
+    }
+
+    private static bool SeparatedAtJoin(CubicSegment a, CubicSegment b)
+    {
+        var join = a.End;
+        var incoming = join - a.Control2;
+        if (incoming.LengthSquared == 0)
+            incoming = join - (a.Control1 == join ? a.Start : a.Control1);
+        var outgoing = b.Control1 - join;
+        if (outgoing.LengthSquared == 0)
+            outgoing = (b.Control2 == join ? b.End : b.Control2) - join;
+        if (incoming.LengthSquared == 0 || outgoing.LengthSquared == 0)
+            return false;
+
+        var bisector = incoming * (1 / Math.Sqrt(incoming.LengthSquared)) +
+            outgoing * (1 / Math.Sqrt(outgoing.LengthSquared));
+        return Separates(bisector) || Separates(Normal(incoming)) || Separates(Normal(outgoing));
+
+        bool Separates(CutPoint axis)
+        {
+            var ra = Project(a, join, axis);
+            var rb = Project(b, join, axis);
+            double start = (a.Start - join).Dot(axis);
+            double end = (b.End - join).Dot(axis);
+            // Both cubics are simple by now. If one stays strictly on its side except at the
+            // join, their only possible common point on the separating line is the join.
+            return (ra.Max <= 0 && rb.Min >= 0 && (start < 0 || end > 0)) ||
+                (rb.Max <= 0 && ra.Min >= 0 && (end < 0 || start > 0));
+        }
+    }
+
+    private static CutPoint Normal(CutPoint vector) => new(-vector.Y, vector.X);
+
+    private static (double Min, double Max) Project(CubicSegment curve, CutPoint origin, CutPoint axis)
+    {
+        double start = (curve.Start - origin).Dot(axis), end = (curve.End - origin).Dot(axis);
+        double first = (curve.Control1 - origin).Dot(axis), second = (curve.Control2 - origin).Dot(axis);
+        return (Math.Min(Math.Min(start, end), Math.Min(first, second)),
+            Math.Max(Math.Max(start, end), Math.Max(first, second)));
+    }
+
+    private static bool Disjoint((double Min, double Max) a, (double Min, double Max) b) =>
+        a.Max < b.Min || b.Max < a.Min;
 
     private static double DistanceSquared(CutPoint point, CutPoint start, CutPoint end)
     {

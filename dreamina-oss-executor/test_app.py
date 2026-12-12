@@ -1,0 +1,278 @@
+import asyncio
+import hashlib
+import json
+import os
+import struct
+import threading
+import zlib
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from types import SimpleNamespace
+from urllib.parse import parse_qs, urlsplit
+
+import pytest
+
+import app
+
+def png_chunk(kind, data):
+    return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+
+PNG = (app.PNG_SIGNATURE + png_chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 6, 0, 0, 0))
+       + png_chunk(b"IDAT", zlib.compress(bytes(5))) + png_chunk(b"IEND", b""))
+TOKEN = b"synthetic-executor-token-for-pytest"
+JOB = {"prompt": "sample", "aspect_ratio": "16:9", "n": 4}
+
+
+class Storage:
+    def __init__(self):
+        self.objects = {}
+        self.uploaded = []
+        self.deleted = []
+        self.after_upload = lambda: None
+
+    def put_object(self, request):
+        assert request.cache_control == "private, no-store"
+        self.objects[request.key] = request.body.read()
+        self.uploaded.append(request.key)
+        self.after_upload()
+
+    def delete_multiple_objects(self, request):
+        assert request.bucket == "fixture-bucket" and request.delete.quiet is False
+        for obj in request.delete.objects:
+            self.objects.pop(obj.key, None)
+            self.deleted.append(obj.key)
+        return SimpleNamespace(deleted_objects=request.delete.objects)
+
+
+@pytest.fixture
+def executor(monkeypatch):
+    config = app.Settings(Path("/dev/null"), "offline", "fixture", "test-model",
+                          "fixture-bucket", "cn-hangzhou", 10, TOKEN)
+    storage = Storage()
+    submission = {}
+    paths = []
+
+    def cli(_, args, seconds, run):
+        assert seconds in (35, 125)
+        run.remaining()
+        if args[0] == "node":
+            submission["id"] = args[args.index("--submit-id") + 1]
+            submission["count"] = int(args[args.index("--count") + 1])
+            return {"submission": {"submitId": submission["id"]}}
+        if args[0] == "operation":
+            return {"operationRef": submission["id"], "resources": [
+                {"resourceId": f"resource-{index}"} for index in range(submission["count"])
+            ]}
+        path = Path(args[args.index("--output") + 1])
+        path.write_bytes(PNG)
+        paths.append(path)
+        return {"resourceId": args[2], "size": len(PNG), "sha256": hashlib.sha256(PNG).hexdigest()}
+
+    original_client = app.Settings.oss_client
+    monkeypatch.setattr(app, "cli_json", cli)
+    monkeypatch.setattr(app.Settings, "from_environment", lambda: config)
+    monkeypatch.setattr(app.oss.credentials, "EnvironmentVariableCredentialsProvider",
+                        lambda: app.oss.credentials.StaticCredentialsProvider("synthetic-id", "synthetic-secret"))
+    monkeypatch.setattr(app.Settings, "oss_client",
+                        lambda settings, internal: storage if internal else original_client(settings, internal))
+    return config, storage, paths
+
+
+async def post(application, body=JOB, disconnected=None):
+    incoming = asyncio.Queue()
+    incoming.put_nowait({"type": "http.request", "body": json.dumps(body).encode()})
+    sent = []
+
+    async def receive():
+        if not incoming.empty():
+            return await incoming.get()
+        if disconnected is None:
+            return await incoming.get()
+        await disconnected.wait()
+        return {"type": "http.disconnect"}
+
+    async def send(message):
+        sent.append(message)
+
+    scope = {
+        "type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1",
+        "method": "POST", "scheme": "http", "path": "/generate", "query_string": b"",
+        "headers": [(b"authorization", b"Bearer " + TOKEN), (b"content-type", b"application/json")],
+    }
+    await application(scope, receive, send)
+    return sent[0]["status"], json.loads(sent[-1]["body"])
+
+
+@pytest.mark.parametrize("count", [1, 2, 4])
+def test_success_uses_real_sdk_signature(executor, count):
+    _, storage, paths = executor
+    status, body = asyncio.run(post(app.create_app(), JOB | {"n": count}))
+    assert status == 200 and len(body["image_urls"]) == len(storage.objects) == count
+    for link in body["image_urls"]:
+        url = urlsplit(link)
+        query = parse_qs(url.query)
+        assert url.hostname == "fixture-bucket.oss-cn-hangzhou.aliyuncs.com"
+        assert url.path[1:] in storage.objects
+        assert query["x-oss-signature-version"] == ["OSS4-HMAC-SHA256"]
+        assert 599 <= int(query["x-oss-expires"][0]) <= 600
+    assert not storage.deleted and all(not path.parent.exists() for path in paths)
+
+
+@pytest.mark.parametrize(("reason", "status"), [("disconnect", 499), ("cancel", None), ("timeout", 504)])
+def test_slot_stays_busy_until_upload_ends_and_rollback_finishes(executor, monkeypatch, reason, status):
+    _, storage, paths = executor
+    entered = threading.Event()
+    release = threading.Event()
+    rolled_back = threading.Event()
+    release_cleanup = threading.Event()
+    original_delete = storage.delete_multiple_objects
+
+    def upload():
+        entered.set()
+        assert release.wait(3)
+
+    def delete(request):
+        rolled_back.set()
+        assert release_cleanup.wait(3)
+        return original_delete(request)
+
+    storage.after_upload = upload
+    monkeypatch.setattr(storage, "delete_multiple_objects", delete)
+    if reason == "timeout":
+        monkeypatch.setattr(app, "JOB_TIMEOUT", 0.2)
+
+    async def verify():
+        application = app.create_app()
+        disconnected = asyncio.Event()
+        pending = asyncio.create_task(post(application, disconnected=disconnected))
+        try:
+            assert await asyncio.to_thread(entered.wait, 2)
+            if reason == "disconnect":
+                disconnected.set()
+            elif reason == "cancel":
+                pending.cancel()
+                await asyncio.sleep(0)
+                pending.cancel()
+            else:
+                await asyncio.sleep(0.25)
+            await asyncio.sleep(0)
+            assert not pending.done()
+            assert (await post(application))[0] == 429
+            release.set()
+            assert await asyncio.to_thread(rolled_back.wait, 2)
+            assert (await post(application))[0] == 429
+        finally:
+            release.set()
+            release_cleanup.set()
+        if status is None:
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(pending, 2)
+        else:
+            assert (await asyncio.wait_for(pending, 2))[0] == status
+        assert storage.uploaded == storage.deleted and len(storage.uploaded) == 1
+        assert not storage.objects and all(not path.parent.exists() for path in paths)
+        assert (await post(application, JOB | {"n": 1}))[0] == 200
+
+    asyncio.run(verify())
+
+
+def test_ambiguous_put_failure_deletes_attempted_key(executor):
+    _, storage, paths = executor
+
+    def fail_second():
+        if len(storage.uploaded) == 2:
+            raise OSError("fixture failure after write")
+
+    storage.after_upload = fail_second
+    status, body = asyncio.run(post(app.create_app()))
+    assert status == 502 and "fixture" not in body["detail"]
+    assert len(storage.uploaded) == 2 and storage.uploaded == storage.deleted and not storage.objects
+    assert all(not path.parent.exists() for path in paths)
+
+
+@pytest.mark.parametrize(("media", "data"), [
+    ("image/png", PNG[:16]),
+    ("image/png", PNG[:-12]),
+    ("image/png", PNG[:-13] + bytes([PNG[-13] ^ 1]) + PNG[-12:]),
+    ("image/png", PNG + b"extra"),
+    ("image/jpeg", b"\xff\xd8\xff\xe0\x00\x10" + b"\0" * 10),
+    ("image/webp", b"RIFF\x10\0\0\0WEBPVP8L\x08\0\0\0\x2f\0\0\0"),
+])
+def test_invalid_containers_rejected_even_with_matching_hash(tmp_path, media, data):
+    path = tmp_path / "image"
+    path.write_bytes(data)
+    receipt = {"resourceId": "fixture", "contentType": media, "size": len(data),
+               "sha256": hashlib.sha256(data).hexdigest()}
+    with pytest.raises(RuntimeError, match="container"):
+        app.check_image(path, receipt, "fixture")
+
+
+def test_sweeper_only_deletes_old_job_objects_on_all_pages(executor, monkeypatch, caplog):
+    config, storage, _ = executor
+    now = datetime.now(timezone.utc)
+    old, young = now - timedelta(hours=23, minutes=1), now - timedelta(hours=22)
+
+    class Paginator:
+        def iter_page(self, request):
+            assert request.bucket == config.bucket and request.prefix == "jobs/"
+            for objects in [[("jobs/one", old), ("jobs/fresh", young)],
+                            [("elsewhere/old", old), ("jobs/two", old)]]:
+                yield app.oss.ListObjectsV2Result(contents=[
+                    app.oss.ObjectProperties(key=key, last_modified=date) for key, date in objects
+                ])
+
+    def partial_delete(request):
+        if request.delete.objects[0].key == "jobs/one":
+            return SimpleNamespace(deleted_objects=[])
+        return Storage.delete_multiple_objects(storage, request)
+
+    monkeypatch.setattr(storage, "list_objects_v2_paginator", Paginator, raising=False)
+    monkeypatch.setattr(storage, "delete_multiple_objects", partial_delete)
+    app.sweep_objects(config, threading.Event())
+    assert storage.deleted == ["jobs/two"]
+    assert "could not delete" in caplog.text and "jobs/one" not in caplog.text
+
+
+def test_lifespan_starts_and_stops_sweeper(executor, monkeypatch):
+    started = threading.Event()
+    exited = threading.Event()
+
+    def sweep(_, stop):
+        started.set()
+        assert stop.wait(2)
+        exited.set()
+
+    monkeypatch.setattr(app, "sweep_objects", sweep)
+
+    async def verify():
+        application = app.create_app()
+        async with application.router.lifespan_context(application):
+            assert await asyncio.to_thread(started.wait, 1)
+        assert exited.is_set()
+
+    asyncio.run(verify())
+
+
+def test_cli_cancellation_reaps_local_process(tmp_path):
+    cli = tmp_path / "fake-cli"
+    pid_file = tmp_path / "pid"
+    cli.write_text(f"#!/bin/sh\nprintf '%s' \"$$\" > '{pid_file}'\nexec /bin/sleep 30\n")
+    cli.chmod(0o700)
+    config = app.Settings(cli, "offline", "fixture", "test-model", "fixture-bucket", "cn-hangzhou", 10, TOKEN)
+    run = app.JobRun(config)
+
+    async def verify():
+        pending = asyncio.create_task(asyncio.to_thread(app.cli_json, config, ["operation", "wait"], 3, run))
+        try:
+            async with asyncio.timeout(2):
+                while not (pid_file.exists() and pid_file.stat().st_size):
+                    await asyncio.sleep(0.01)
+        finally:
+            run.cancelled.set()
+        with pytest.raises(app.JobCancelled):
+            await asyncio.wait_for(pending, 1)
+        with pytest.raises(ProcessLookupError):
+            os.kill(int(pid_file.read_text()), 0)
+
+    asyncio.run(verify())

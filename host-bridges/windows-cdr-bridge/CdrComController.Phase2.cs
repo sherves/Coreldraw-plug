@@ -36,14 +36,17 @@ internal sealed partial class CdrComController
         var expectedPixels = Phase2Image.InspectCmykTiff(source);
         object document = CorelDrawSession.GetActiveDocument();
         dynamic doc = document;
-        if (request.DocumentId is { } documentId && documentId != GetDocumentId(document))
-            throw new BridgeException(ErrorCode.NoSelection, "The source document is no longer active.", "document-mismatch");
+        // A PowerClip child can be addressed after exiting edit mode, when it is no longer selected.
+        RequireTarget(document, request.DocumentId, request.PageIndex,
+            request.DocumentId is null ? request.OldBitmapId : null);
 
         object layer = GetStagingLayer(document);
         object page = doc.ActivePage;
         object pageShapes = ((dynamic)page).Shapes;
         var location = FindBitmapLocation(pageShapes, id) ??
             throw new BridgeException(ErrorCode.NoSelection, "The bitmap no longer exists on the active page.", "bitmap-not-found");
+        if (request.PageIndex.HasValue && !location.Ancestors.Any(item => item.IsPowerClip))
+            RequireTarget(document, request.DocumentId, request.PageIndex, request.OldBitmapId);
         dynamic shape = location.Shape;
         if ((int)shape.Type != CdrBitmapShape)
             throw Unsupported("The target must be a bitmap.");
@@ -160,6 +163,7 @@ internal sealed partial class CdrComController
             : CutlineVectorizer.ReadLegacyPoints(request.CutlinePoints);
 
         object document = CorelDrawSession.GetActiveDocument();
+        RequireTarget(document, request.DocumentId, request.PageIndex);
         dynamic doc = document;
         dynamic app = doc.Application;
         object layer = GetStagingLayer(document);
@@ -270,6 +274,7 @@ internal sealed partial class CdrComController
         {
             Phase2Image.PrepareTracePng(sourcePath, tracePath, monochrome);
             object document = CorelDrawSession.GetActiveDocument();
+            RequireTarget(document, request.DocumentId, request.PageIndex, request.SourceShapeId);
             object layer = GetStagingLayer(document);
             object options = CreateImportOptions(document, cmyk: false);
             return WithStagedBitmap<TraceCleanBitmapResult>(document, layer, tracePath, CdrPng, options,

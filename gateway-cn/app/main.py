@@ -16,7 +16,7 @@ import anyio
 import httpx
 from argon2 import PasswordHasher, Type, extract_parameters
 from argon2.exceptions import InvalidHashError, VerificationError
-from fastapi import Depends, FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
@@ -24,7 +24,7 @@ from pydantic import BaseModel, ConfigDict, Field, HttpUrl, ValidationError, fie
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from .dreamina_oss import DreaminaOssConfig, DreaminaOssService
+from .dreamina_oss import DreaminaOssBusy, DreaminaOssConfig, DreaminaOssRejected, DreaminaOssService
 from .dreamina_service import DreaminaError, DreaminaService, DreaminaTimeout, ReferenceFaceDetected
 from .sub_vault import (
     DEFAULT_ITERATIONS,
@@ -189,6 +189,11 @@ class TextBodyMiddleware:
         await self.app(scope, replay, no_store)
 
 
+async def wait_for_disconnect(request: Request) -> None:
+    while (await request.receive())["type"] != "http.disconnect":
+        pass
+
+
 def check_source_host(source: SubscriptionSource, allowed_hosts: list[str]) -> None:
     if source.url is not None and source.url.host not in allowed_hosts:
         raise ValueError("subscription URL host is not approved")
@@ -264,7 +269,7 @@ def create_app(
     if config.dreamina_oss_executor is not None:
         oss = DreaminaOssService(
             config.dreamina_oss_executor, os.environ.get("GATEWAY_CN_DREAMINA_OSS_EXECUTOR_BEARER"),
-            timeout=config.dreamina_timeout_seconds, max_concurrent=config.dreamina_max_concurrent,
+            max_concurrent=config.dreamina_max_concurrent,
         )
     verifier = PasswordHasher()
     admin_workers = anyio.CapacityLimiter(1)
@@ -356,7 +361,7 @@ def create_app(
         return response
 
     @app.post("/api/v1/jimeng/generate")
-    async def generate(request: GenerateRequest, token: str = Depends(staff)):
+    async def generate(request: GenerateRequest, connection: Request, token: str = Depends(staff)):
         if request.ref is not None:
             return _routing_hint(request.ref.has_face)
         if oss is not None and oss.bearer is None:
@@ -365,13 +370,30 @@ def create_app(
             raise HTTPException(400, "Dreamina CDN mode does not support the requested image count")
         try:
             if oss is not None:
-                links = await oss.generate(app.state.executor_client, request.prompt, request.aspect_ratio, request.n)
+                forwarded = asyncio.create_task(
+                    oss.generate(app.state.executor_client, request.prompt, request.aspect_ratio, request.n)
+                )
+                disconnected = asyncio.create_task(wait_for_disconnect(connection))
+                try:
+                    await asyncio.wait((forwarded, disconnected), return_when=asyncio.FIRST_COMPLETED)
+                    if disconnected.done():
+                        disconnected.result()
+                        raise HTTPException(499, "Client disconnected")
+                    links = forwarded.result()
+                finally:
+                    forwarded.cancel()
+                    disconnected.cancel()
+                    await asyncio.gather(forwarded, disconnected, return_exceptions=True)
             else:
                 count = request.n if "n" in request.model_fields_set else None
                 links = await dreamina.generate(request.prompt, request.aspect_ratio, count)
         except ReferenceFaceDetected:
             require_current_staff(token)
             return _routing_hint(True)
+        except DreaminaOssBusy:
+            raise HTTPException(429, "Dreamina executor is busy") from None
+        except DreaminaOssRejected:
+            raise HTTPException(422, "Dreamina executor rejected the request") from None
         except DreaminaTimeout:
             raise HTTPException(504, "Dreamina generation timed out" if oss else "Dreamina CLI timed out") from None
         except DreaminaError:

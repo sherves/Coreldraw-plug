@@ -29,6 +29,10 @@ dotnet publish .\host-bridges\windows-cdr-bridge\WindowsCdrBridge.csproj -c Rele
 
 ## Phase 2 调用约定
 
+新版客户端、边车须配套发布。写入请求附带 `documentId` 与 `pageIndex`，来自同一边车进程的 `inspect_selection`，或无选区时 `inspect_document`（参数 `{}`）。置框传 `targetFrameId`，描摹传 `sourceShapeId`，原位替换传 `oldBitmapId`。边车再次核对文档、页和适用的选中对象；旧调用省略身份字段不能提供完整保护。更换文档、页或重启边车后须重新取样。`document-mismatch` 和 `selection-changed` 均表示本次目标已失效。
+
+`tests/VerifyPlacement.ps1` 在 2020 交互会话创建两个独立文档，检查相同 ID 的跨文档请求、错页、绑定置框、旋转大图原位替换及一次撤销。传入 `-Bridge`、`-CmykTiff`、`-SourcePng`（不透明位图）、`-TransparentPng`（单个连通主体）的绝对路径和 TIFF 的 `-Width`、`-Height` 像素值；可选 `-ExportV14` 指定未存在的输出文件。图片限制为长边 16384、总像素 80 × 1024²，换图 CMYK TIFF 上限 352 MiB，其余 Phase 2 位图上限 128 MiB。
+
 ```json
 {"jsonrpc":"2.0","id":"replace-1","method":"replace_bitmap_inplace","params":{"oldBitmapId":"123","documentId":"从 inspect_selection 取得","newImagePath":"C:\\Temp\\upscaled-cmyk.tif"}}
 {"jsonrpc":"2.0","id":"cut-1","method":"import_transparent_with_cutline","params":{"imagePath":"C:\\Temp\\subject.png","cutlinePoints_mm":[],"bleed_mm":2,"targetWidth_mm":140}}

@@ -86,9 +86,11 @@ server {
 
 `dreamina_oss_executor` 缺省为 `null`。接入时由协调者在受保护配置中填入固定任务地址 `executor_url` 和精确的公网桶主机名 `download_host`，并通过受保护环境变量 `GATEWAY_CN_DREAMINA_OSS_EXECUTOR_BEARER` 注入独立服务口令。任务地址使用带有效 TLS 证书的 DNS 主机名和 HTTPS 443 端口。`download_host` 的格式为 `<bucket>.oss-cn-<region>.aliyuncs.com`。缺少执行器口令时，生成端点返回 `503`。
 
-国内网关用执行器口令发送 `POST` 到上述固定任务地址，请求 JSON 为 `{"prompt":"红金促销底纹","aspect_ratio":"16:9","n":4}`。执行器只需以 `200` 返回 `{"image_urls":[…]}`，张数与请求一致。网关核对 HTTPS 主机、OSS V4 签名字段和最长 600 秒的有效期，将原链接与 `image_origin: "oss"` 返回店员。执行器响应只接受未压缩的 `application/json`，上限 24 KiB，禁止重定向。生成总时限和并发沿用 `dreamina_timeout_seconds`、`dreamina_max_concurrent`。门店下载域名须由客户端另行配置和信任。
+国内网关用执行器口令发送 `POST` 到上述固定任务地址，请求 JSON 为 `{"prompt":"红金促销底纹","aspect_ratio":"16:9","n":4}`。执行器以 `200` 返回 `{"image_urls":[…]}`，张数与请求一致。网关按 OSS 对象键去重，核对 HTTPS 主机、OSS V4 签名字段和最长 600 秒的有效期，将原链接与 `image_origin: "oss"` 返回店员。执行器响应只接受未压缩的 `application/json`，上限 24 KiB，禁止重定向。请求不受支持、执行器繁忙、超时分别返回 `422`、`429`、`504`，其它执行器故障返回 `502`。
 
-执行器需要单独的中国区运行环境，与私有 OSS 桶同地域。它负责 CLI 登录态、专用画布、模型权限、临时磁盘和 OSS 角色授权。流程为创建生图任务、等待完成、按成功资源 ID 下载到仅服务账号可访问的临时目录、通过 `oss-cn-<region>-internal.aliyuncs.com` 上传到私有桶，然后用公网桶地址签发 600 秒的 V4 GET URL。使用 ASCII 对象键，例如 `jobs/<任务标识>/1.png`，签名所需请求头限于客户端会自动发送的 `Host`。临时文件在完成、失败或取消后清理，部分上传的对象由执行器回收。桶配置 1 天生命周期兜底。若要求对象在写入后 24 小时内彻底删除，执行器还须按对象到期时间主动清理，因为 OSS 生命周期按日执行。 [OSS V4 签名说明](https://www.alibabacloud.com/help/en/oss/developer-reference/add-signatures-to-urls) · [OSS 生命周期执行时点](https://www.alibabacloud.com/help/en/oss/analysis-of-the-reasons-why-the-oss-configuration-file-does-not-take-effect-after-its-lifecycle)
+转发预算用 `dreamina_oss_executor.timeout_seconds` 配置，默认 260 秒，覆盖执行器 210 秒生成预算并留出回滚余量。并发沿用 `dreamina_max_concurrent`，等槽最多 5 秒。店员断开时网关关闭执行器请求，反代须传播断连。门店下载域名须由客户端另行配置和信任，`8:1` 请求返回 `422`。
+
+执行器需要单独的中国区运行环境，与私有 OSS 桶同地域。它负责 CLI 登录态、专用画布、模型权限、临时磁盘和 OSS 角色授权。流程为创建生图任务、等待完成、按成功资源 ID 下载到仅服务账号可访问的临时目录、通过 `oss-cn-<region>-internal.aliyuncs.com` 上传到私有桶，然后用公网桶地址签发 600 秒的 V4 GET URL。使用 ASCII 对象键，例如 `jobs/<任务标识>/1.png`，签名所需请求头限于客户端会自动发送的 `Host`。临时文件在完成、失败或取消后清理，部分上传的对象由执行器回收。执行器每 5 分钟主动扫描并删除满 23 小时的对象，桶的 1 天生命周期兜底。 [执行器部署和清理说明](../dreamina-oss-executor/README.md) · [OSS 生命周期执行时点](https://www.alibabacloud.com/help/en/oss/analysis-of-the-reasons-why-the-oss-configuration-file-does-not-take-effect-after-its-lifecycle)
 
 以下是仓库核查过的 `dreamina-canvas` 1.5.2 接口，供独立执行环境复用。部署时使用参数数组调用，`DREAMINA_CLI`、`DREAMINA_PROFILE`、`DREAMINA_PROJECT`、`DREAMINA_MODEL` 和临时路径由该环境配置。 [即梦 CLI 命令核查](../docs/surveys/dreamina-cli.md)
 

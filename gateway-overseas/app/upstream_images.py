@@ -4,7 +4,7 @@ import base64
 import binascii
 import json
 import re
-from collections.abc import AsyncIterable, AsyncIterator
+from collections.abc import AsyncIterable, AsyncIterator, Callable
 
 import anyio
 import httpx
@@ -177,6 +177,8 @@ async def save_provider_response(
     *,
     max_images: int = 1,
     allow_binary: bool = False,
+    require_alpha: bool = False,
+    check_dimensions: Callable[[int, int], None] | None = None,
 ) -> list[CacheEntry]:
     if response.status_code in (429, 503):
         raise GatewayError(503, "Image provider temporarily unavailable")
@@ -185,8 +187,14 @@ async def save_provider_response(
 
     chunks = response.aiter_bytes(CHUNK_SIZE)
     media_type = response.headers.get("Content-Type", "").partition(";")[0].strip().lower()
+
+    async def save(image: AsyncIterable[bytes]) -> CacheEntry:
+        return await cache_encoded_image(
+            cache, image, require_alpha=require_alpha, check_dimensions=check_dimensions,
+        )
+
     if allow_binary and media_type in ("image/png", "image/jpeg", "image/webp"):
-        return [await cache_encoded_image(cache, chunks)]
+        return [await save(chunks)]
     if media_type != "application/json":
         raise UpstreamProtocolError()
 
@@ -195,7 +203,7 @@ async def save_provider_response(
         async for image in JSONImages(chunks, image_path).images():
             if len(entries) >= max_images:
                 raise UpstreamProtocolError()
-            entries.append(await cache_encoded_image(cache, image))
+            entries.append(await save(image))
         if not entries:
             raise UpstreamProtocolError()
     except BaseException:

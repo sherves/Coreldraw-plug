@@ -3,8 +3,12 @@
 仅部署到与私有 OSS 桶同地域的**独立中国区 Linux 环境**。国内 `gateway-cn` 调用其 `POST /generate` 获取纯 JSON，其余图片流量为即梦 → 执行器 → OSS 内网，门店从 OSS 公网端点直拉。
 
 1. 安装 `dreamina-canvas` 1.5.2，在独立服务用户的 HOME 下完成 `--region cn --profile cdr-oss` 授权，选定专用画布。生产前确认模型可用画幅、报价、`--count 2/4` 与完成回执。
-2. 桶设为私有，关闭公共访问，给 `jobs/` 前缀配 1 天删除生命周期。执行器只需该前缀的 `oss:PutObject`、`oss:GetObject` 和 `oss:DeleteObject` 权限。优先向 SDK 注入短期 STS（含安全令牌）；使用长期 RAM 凭证时，仅配置在执行器的受保护服务环境。OSS 按天处理生命周期，实际清除时点以对象存储为准。
+2. 使用专用私有桶，开启阻止公共访问，保持版本控制关闭，给 `jobs/` 前缀配置 1 天删除生命周期。生成角色需要该前缀的 `oss:PutObject`、`oss:GetObject`、`oss:DeleteObject`，主动清理另需允许按 `jobs/` 列举对象的桶级 `oss:ListObjects`。优先向 SDK 注入短期 STS（含安全令牌）；长期 RAM 凭证仅配置在执行器的受保护服务环境。
 3. 设置 `DREAMINA_CLI`（绝对路径）、`DREAMINA_PROFILE`、`DREAMINA_PROJECT`（UUID）、`DREAMINA_MODEL`、`DREAMINA_CREDIT_CEILING`、`OSS_BUCKET`、`OSS_REGION`（如 `cn-hangzhou`）、`EXECUTOR_BEARER_FILE`（与网关共享的随机服务口令文件，至少 32 个 ASCII 字符）。SDK 读取 `OSS_ACCESS_KEY_ID`、`OSS_ACCESS_KEY_SECRET` 和可选 `OSS_SESSION_TOKEN`。服务账号独占 HOME，建议 `UMask=0077`，切勿将环境值写进仓库。
-4. 在本目录用 Python 3.12 安装依赖，启用单进程 `uvicorn app:create_app --factory --host 127.0.0.1 --port 18001 --workers 1 --no-access-log`；由可信 HTTPS 反向代理暴露固定 `/generate`，仅向 `gateway-cn` 开放。外层代理请求体上限 16 KiB，网关及代理超时应覆盖最长约 4 分钟。
+4. 在本目录用 Python 3.12 安装依赖，启用单进程 `uvicorn app:create_app --factory --host 127.0.0.1 --port 18001 --workers 1 --no-access-log`；由可信 HTTPS 反向代理暴露固定 `/generate`，仅向 `gateway-cn` 开放。执行器生成预算为 210 秒，网关转发预算默认 260 秒，反代超时建议为 300 秒。两段反代都须把下游断开传到上游，生成 POST 禁止自动重试。
 
-接口输入示例 `{"prompt":"红色促销背景","aspect_ratio":"16:9","n":4}`，输出 `{"image_urls":[...]}`，与 [国内网关契约](../gateway-cn/README.md#私有-oss-元数据接入)一致。上传使用内网域名；签名使用公有桶域名、OSS V4、有效期 600 秒。生成结果不得记录签名链接。被拒或超时的生成不会自动重发，以免重复扣分。
+接口输入示例 `{"prompt":"红色促销背景","aspect_ratio":"16:9","n":4}`，输出 `{"image_urls":[...]}`。开放的画幅为 `1:1`、`4:3`、`3:4`、`16:9`、`9:16`、`3:2`、`2:3`、`21:9`，`8:1` 返回 `422`。上传前校验大小、SHA-256 和静态 PNG、JPEG、WebP 容器结构。上传使用内网域名，签名使用桶的公网域名、OSS V4、有效期 600 秒。生成结果不得记录签名链接。
+
+断开或超时会终止本地 CLI，阻止后续上传并回滚已尝试写入的对象。正在执行的 OSS 调用会先返回，执行器再完成回滚并释放并发槽。已经提交到即梦的任务可能继续执行和计费，`--credit-ceiling` 仍适用。
+
+执行器启动时及每轮间隔 5 分钟扫描 `jobs/`，按 OSS 的 `LastModified` 主动删除满 23 小时的对象，为 24 小时目标留出重试时间。部分删除失败会告警并在下一轮重试。部署验收应验证分页列举、永久删除、断连传播和告警。服务停机、OSS 不可用或权限错误可能使清理超过 24 小时，按日的生命周期作为兜底。 [国内网关契约](../gateway-cn/README.md#私有-oss-元数据接入)

@@ -143,7 +143,10 @@ class StreamCache:
                 await anyio.to_thread.run_sync(os.close, self._owner)
                 self._owner = None
 
-    async def save(self, chunks: AsyncIterable[bytes], media_type: str) -> CacheEntry:
+    async def save(
+        self, chunks: AsyncIterable[bytes], media_type: str, *,
+        validate: Callable[[Path, int], None] | None = None,
+    ) -> CacheEntry:
         cache_id = uuid4().hex
         temporary = self.root / f"{cache_id}.part"
         target = self.root / f"{cache_id}.{EXTENSIONS[media_type]}"
@@ -167,6 +170,8 @@ class StreamCache:
                     await file.aclose()
             if not reserved:
                 raise GatewayError(400, "Empty image")
+            if validate is not None:
+                await anyio.to_thread.run_sync(validate, temporary, reserved)
             async with self._lock:
                 now = self.clock()
                 entry = CacheEntry(cache_id, target, reserved, media_type, now)

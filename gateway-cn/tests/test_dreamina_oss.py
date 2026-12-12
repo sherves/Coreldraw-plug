@@ -7,7 +7,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from app.dreamina_oss import MAX_METADATA_BYTES
+from app.dreamina_oss import MAX_METADATA_BYTES, DreaminaOssConfig
 from app.main import create_app
 from test_api import bearer, configured_gateway
 
@@ -36,8 +36,11 @@ def oss_gateway(configured_gateway, monkeypatch):
     config["dreamina_executable"] = "/nonexistent/cdn-cli"
     monkeypatch.setenv("GATEWAY_CN_DREAMINA_OSS_EXECUTOR_BEARER", EXECUTOR_TOKEN)
 
-    def setup(upstream, **overrides):
-        path.write_text(json.dumps({**config, **overrides}))
+    def setup(upstream, *, timeout=None, **overrides):
+        settings = {**config, **overrides}
+        if timeout is not None:
+            settings["dreamina_oss_executor"] = {**settings["dreamina_oss_executor"], "timeout_seconds": timeout}
+        path.write_text(json.dumps(settings))
         transport = httpx.MockTransport(upstream)
         return TestClient(create_app(path, executor_transport=transport)), bearer(tokens[0])
 
@@ -161,6 +164,98 @@ def test_metadata_timeout(oss_gateway):
     async def upstream(_request):
         await asyncio.sleep(10)
 
-    client, auth = oss_gateway(upstream, dreamina_timeout_seconds=0.05)
+    client, auth = oss_gateway(upstream, timeout=0.05)
     with client:
         assert client.post(ROUTE, headers=auth, json={"prompt": "art"}).status_code == 504
+
+
+@pytest.mark.parametrize(("status", "expected"), [(422, 422), (429, 429), (504, 504), (401, 502), (500, 502)])
+def test_executor_status_is_normalized_without_reading_error_body(oss_gateway, status, expected):
+    class ErrorBody(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            pytest.fail("gateway must not read executor error bodies")
+            yield b""
+
+    client, auth = oss_gateway(lambda _: httpx.Response(status, stream=ErrorBody()))
+    with client:
+        assert client.post(ROUTE, headers=auth, json={"prompt": "art"}).status_code == expected
+
+
+def test_same_oss_key_cannot_count_as_two_candidates(oss_gateway):
+    first = signed_link()
+    second = first.replace(OSS_HOST, OSS_HOST + ":443").replace("a" * 64, "b" * 64)
+    client, auth = oss_gateway(lambda _: httpx.Response(200, json={"image_urls": [first, second]}))
+    with client:
+        assert client.post(ROUTE, headers=auth, json={"prompt": "art", "n": 2}).status_code == 502
+
+
+def test_unsupported_ratio_is_rejected_before_forwarding(oss_gateway):
+    def upstream(_):
+        pytest.fail("unsupported ratio was forwarded")
+
+    client, auth = oss_gateway(upstream)
+    with client:
+        assert client.post(ROUTE, headers=auth, json={"prompt": "art", "aspect_ratio": "8:1"}).status_code == 422
+
+
+def test_oss_default_timeout_includes_executor_and_cleanup_budget():
+    assert DreaminaOssConfig(executor_url=EXECUTOR_URL, download_host=OSS_HOST).timeout_seconds == 260
+
+
+def test_disconnect_closes_executor_stream_before_admitting_next_job(oss_gateway):
+    async def verify():
+        reading = asyncio.Event()
+        disconnected = asyncio.Event()
+        stream_closed = asyncio.Event()
+        calls = []
+        sent = []
+
+        class Stall(httpx.AsyncByteStream):
+            async def __aiter__(self):
+                reading.set()
+                await asyncio.Future()
+                yield b""
+
+            async def aclose(self):
+                stream_closed.set()
+
+        async def upstream(request):
+            calls.append(json.loads(request.content)["prompt"])
+            if len(calls) == 1:
+                return httpx.Response(200, headers={"content-type": "application/json"}, stream=Stall())
+            assert stream_closed.is_set()
+            return httpx.Response(200, json={"image_urls": [signed_link()]})
+
+        wrapper, auth = oss_gateway(upstream)
+        app = wrapper.app
+        incoming = asyncio.Queue()
+        incoming.put_nowait({"type": "http.request", "body": b'{"prompt":"first"}'})
+
+        async def receive():
+            result = await incoming.get()
+            if result["type"] == "http.disconnect":
+                disconnected.set()
+            return result
+
+        async def send(message):
+            sent.append(message)
+
+        scope = {
+            "type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1",
+            "method": "POST", "scheme": "http", "path": ROUTE, "query_string": b"",
+            "headers": [(b"authorization", auth["Authorization"].encode()), (b"content-type", b"application/json")],
+        }
+        async with app.router.lifespan_context(app):
+            transport = httpx.ASGITransport(app=app)
+            async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+                first = asyncio.create_task(app(scope, receive, send))
+                await asyncio.wait_for(reading.wait(), 1)
+                second = asyncio.create_task(client.post(ROUTE, headers=auth, json={"prompt": "second"}))
+                await asyncio.sleep(0)
+                assert calls == ["first"]
+                incoming.put_nowait({"type": "http.disconnect"})
+                _, response = await asyncio.wait_for(asyncio.gather(first, second), 1)
+        assert disconnected.is_set() and stream_closed.is_set()
+        assert sent[0]["status"] == 499 and response.status_code == 200 and calls == ["first", "second"]
+
+    asyncio.run(verify())

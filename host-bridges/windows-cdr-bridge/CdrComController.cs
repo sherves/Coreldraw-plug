@@ -28,6 +28,34 @@ internal sealed partial class CdrComController(ColorCmykConverter colors) : IHos
         ("1:8", 1d / 8), ("8:1", 8),
     ];
 
+    public DocumentContext InspectDocument()
+    {
+        object document = CorelDrawSession.GetActiveDocument();
+        return new(GetDocumentId(document), (int)((dynamic)document).ActivePage.Index);
+    }
+
+    private void RequireTarget(object document, string? documentId, int? pageIndex, string? selectionId = null)
+    {
+        // An unbound legacy request cannot safely disambiguate IDs after a document switch.
+        if (documentId is null && pageIndex is null)
+        {
+            if (selectionId is not null && documentIds.Count != 0 &&
+                (documentIds.Count != 1 || !documentIds.ContainsKey(document)))
+                throw new BridgeException(ErrorCode.NoSelection, "Bind this request to the active document.", "document-mismatch");
+            return;
+        }
+        dynamic doc = document;
+        if (documentId != GetDocumentId(document) || !(bool)doc.Active ||
+            (pageIndex.HasValue && (int)doc.ActivePage.Index != pageIndex.Value))
+            throw new BridgeException(ErrorCode.NoSelection, "The document or page changed.", "document-mismatch");
+        if (selectionId is not null)
+        {
+            dynamic selected = doc.SelectionRange;
+            if ((int)selected.Count != 1 || ShapeId((object)selected.FirstShape) != selectionId)
+                throw new BridgeException(ErrorCode.NoSelection, "The selected object changed.", "selection-changed");
+        }
+    }
+
     public InspectSelectionResult InspectSelection(InspectSelectionRequest request)
     {
         object document = CorelDrawSession.GetActiveDocument();
@@ -45,6 +73,7 @@ internal sealed partial class CdrComController(ColorCmykConverter colors) : IHos
             string? shapeId = shape is null ? null : ShapeId(shape);
             string documentId = GetDocumentId(document);
             var bounds = ReadBoundsMm(document, (object)selection);
+            int pageIndex = (int)doc.ActivePage.Index;
             (int Width, int Height)? pixels = objectType == "bitmap"
                 ? ReadBitmapPixels((object)((dynamic)shape!).Bitmap) : null;
             int? bitmapDpi = null;
@@ -58,7 +87,7 @@ internal sealed partial class CdrComController(ColorCmykConverter colors) : IHos
                 referencePath = LocalFiles.CreateTemporaryPath("cdr-reference", ".png");
                 ExportSelectionPng(document, bounds, pixels is null ? null : shape, referencePath);
                 dynamic current = doc.SelectionRange;
-                if (!(bool)doc.Active || (int)current.Count != count ||
+                if (!(bool)doc.Active || (int)doc.ActivePage.Index != pageIndex || (int)current.Count != count ||
                     (shapeId is not null && ShapeId((object)current.FirstShape) != shapeId))
                 {
                     throw new BridgeException(ErrorCode.NoSelection, "The selection changed during reference export.", "selection-changed");
@@ -68,7 +97,8 @@ internal sealed partial class CdrComController(ColorCmykConverter colors) : IHos
             return new(bounds.CenterX, bounds.CenterY, bounds.Width, bounds.Height, objectType,
                 ClosestAspectRatio(bounds.Width, bounds.Height), referencePath, shapeId, documentId,
                 pixels?.Width, pixels?.Height,
-                pixels is { } size ? ClosestAspectRatio(size.Width, size.Height) : null, bitmapDpi);
+                pixels is { } size ? ClosestAspectRatio(size.Width, size.Height) : null, bitmapDpi,
+                pageIndex);
         }
         catch
         {
@@ -84,6 +114,7 @@ internal sealed partial class CdrComController(ColorCmykConverter colors) : IHos
         colors.RequireCmykBitmap(imagePath);
         object document = CorelDrawSession.GetActiveDocument();
         dynamic doc = document;
+        RequireTarget(document, request.DocumentId, request.PageIndex, request.TargetFrameId);
         var target = FindTarget(document, request.TargetFrameId);
         dynamic containerShape = target.Shape;
         if (!IsFrame(target.Shape))
@@ -93,29 +124,35 @@ internal sealed partial class CdrComController(ColorCmykConverter colors) : IHos
         dynamic layer = containerShape.Layer;
         dynamic importOptions = CreateImportOptions(document, cmyk: true);
 
-        int previousShapeCount = 0;
+        int[] previousIds = [];
+        int? importedId = null;
         bool importAttempted = false;
-        bool importedShapes = false;
         string undoGroupId = Guid.NewGuid().ToString("N");
         return InCommandGroup<ImportAndPowerClipResult>(document, PlaceBitmap, RollBackImport);
 
         ImportAndPowerClipResult PlaceBitmap()
         {
+            RequireTarget(document, request.DocumentId, request.PageIndex, request.TargetFrameId);
             if (target.PageToActivate is { } page)
                 ((dynamic)page).Activate();
 
             var frame = ReadBoundsMm(document, target.Shape);
-            previousShapeCount = (int)layer.Shapes.Count;
+            previousIds = ReadStaticIds((object)layer.Shapes);
             importAttempted = true;
             layer.Import(imagePath, CdrAutoSense, importOptions);
-            importedShapes = (int)layer.Shapes.Count > previousShapeCount;
 
             // Layer.Import selects the imported shapes on return.
             dynamic imported = doc.SelectionRange;
-            if (!importedShapes || (int)imported.Count != 1)
+            if ((int)imported.Count != 1)
                 throw new BridgeException(ErrorCode.UnsupportedObjectType, "The file must import as one bitmap.");
 
             dynamic bitmap = imported.FirstShape;
+            int newId = (int)bitmap.StaticID;
+            int[] current = ReadStaticIds((object)layer.Shapes);
+            if (previousIds.Contains(newId) || !current.Contains(newId) ||
+                !current.Where(id => id != newId).SequenceEqual(previousIds))
+                throw new BridgeException(ErrorCode.UnsupportedObjectType, "Could not identify the imported bitmap.");
+            importedId = newId;
             if ((int)bitmap.Type != CdrBitmapShape)
                 throw new BridgeException(ErrorCode.UnsupportedObjectType, "The imported object must be a bitmap.");
             if ((int)bitmap.Bitmap.Mode != CdrCmykColorImage)
@@ -148,8 +185,19 @@ internal sealed partial class CdrComController(ColorCmykConverter colors) : IHos
         void RollBackImport()
         {
             // An empty group may have no undo entry. Never undo the user's previous command.
-            if (importAttempted && (importedShapes || (int)layer.Shapes.Count > previousShapeCount))
-                doc.Undo();
+            if (!importAttempted)
+                return;
+            int[] current = ReadStaticIds((object)layer.Shapes);
+            if (current.SequenceEqual(previousIds) && importedId is null)
+                return;
+            if (!(bool)doc.Active || importedId is not int owned ||
+                !current.Where(id => id != owned).SequenceEqual(previousIds) ||
+                (!current.Contains(owned) && FindBitmapLocation((object)layer.Shapes, owned) is null))
+                throw new InvalidOperationException("Cannot attribute the undo item to this import.");
+            doc.Undo();
+            if (!ReadStaticIds((object)layer.Shapes).SequenceEqual(previousIds) ||
+                FindBitmapLocation((object)layer.Shapes, owned) is not null)
+                throw new InvalidOperationException("PowerClip rollback could not be verified.");
         }
     }
 

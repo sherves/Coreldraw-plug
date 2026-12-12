@@ -1,4 +1,5 @@
 import asyncio
+import base64
 from itertools import cycle
 
 import httpx
@@ -7,6 +8,7 @@ import pytest
 from app.errors import CacheFull, GatewayError, UpstreamProtocolError
 from app.stream_cache import CHUNK_SIZE, StreamCache, blocks
 from app.upstream_images import JSONImages, save_provider_response
+from image_fixtures import png
 
 
 async def fragments(data, sizes):
@@ -93,9 +95,10 @@ async def test_failed_upstream_document_removes_already_cached_images(tmp_path):
     cache = StreamCache(tmp_path, CHUNK_SIZE)
     await cache.start()
     # A complete first image was followed by an invalid response.
+    image = base64.b64encode(png())
     response = httpx.Response(
         200, headers={"Content-Type": "application/json"},
-        content=b'{"data":[{"b64_json":"iVBORw0KGgppbWFnZQ=="}], "broken":',
+        content=b'{"data":[{"b64_json":"' + image + b'"}], "broken":',
     )
     try:
         with pytest.raises(UpstreamProtocolError):

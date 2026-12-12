@@ -1,3 +1,4 @@
+using System.Collections;
 using ImageMagick;
 
 namespace WindowsCdrBridge;
@@ -5,7 +6,9 @@ namespace WindowsCdrBridge;
 internal static class Phase2Image
 {
     private const long MaxFileBytes = 128L * 1024 * 1024;
-    private const ulong MaxPixels = 64UL * 1024 * 1024;
+    private const long MaxCmykTiffBytes = 352L * 1024 * 1024;
+    private const uint MaxEdge = 16384;
+    private const ulong MaxPixels = 80UL * 1024 * 1024;
 
     public static (int Width, int Height, byte[] Alpha) ReadTransparentPng(FileStream source)
     {
@@ -15,12 +18,64 @@ internal static class Phase2Image
 
         using var pixels = image.GetPixels();
         byte[]? alpha = pixels.ToByteArray(0, 0, image.Width, image.Height, "A");
-        if (alpha is null || alpha.LongLength != (long)image.Width * image.Height ||
-            !Array.Exists(alpha, value => value == 0) || !Array.Exists(alpha, value => value >= 128))
+        int width = checked((int)image.Width), height = checked((int)image.Height);
+        if (alpha is null || alpha.Length != width * height || Array.IndexOf(alpha, (byte)0) < 0 ||
+            !Array.Exists(alpha, value => value >= CutlineVectorizer.ForegroundAlphaThreshold))
         {
             throw Invalid("The PNG must contain a fully transparent background and a visible subject.");
         }
-        return (checked((int)image.Width), checked((int)image.Height), alpha);
+        if (!HasTransparentBackground(alpha, width, height))
+            throw Invalid("The PNG must have a fully transparent background connected to the image edge.");
+        return (width, height, alpha);
+    }
+
+    private static bool HasTransparentBackground(byte[] alpha, int width, int height)
+    {
+        // Follow the same alpha threshold as the cutline mask. A small connected patch of
+        // fully transparent pixels excludes pinholes without requiring a percentage of the canvas.
+        const int minimumClearPixels = 4;
+        var visited = new BitArray(alpha.Length);
+        var pending = new Queue<int>();
+        for (int x = 0; x < width; x++)
+        {
+            if (CheckComponent(x) || CheckComponent(alpha.Length - width + x))
+                return true;
+        }
+        for (int y = 1; y < height - 1; y++)
+        {
+            if (CheckComponent(y * width) || CheckComponent(y * width + width - 1))
+                return true;
+        }
+        return false;
+
+        bool CheckComponent(int start)
+        {
+            int clearPixels = 0;
+            Enqueue(start);
+            while (pending.TryDequeue(out int index))
+            {
+                if (alpha[index] == 0 && ++clearPixels == minimumClearPixels)
+                    return true;
+                int x = index % width;
+                if (x > 0)
+                    Enqueue(index - 1);
+                if (x + 1 < width)
+                    Enqueue(index + 1);
+                if (index >= width)
+                    Enqueue(index - width);
+                if (index < alpha.Length - width)
+                    Enqueue(index + width);
+            }
+            return false;
+        }
+
+        void Enqueue(int index)
+        {
+            if (alpha[index] >= CutlineVectorizer.ForegroundAlphaThreshold || visited[index])
+                return;
+            visited[index] = true;
+            pending.Enqueue(index);
+        }
     }
 
     public static void PrepareTracePng(string imagePath, string outputPath, bool monochrome)
@@ -52,7 +107,7 @@ internal static class Phase2Image
 
     public static (int Width, int Height) InspectCmykTiff(FileStream source)
     {
-        if (ReadFormat(source) != MagickFormat.Tiff)
+        if (ReadFormat(source, allowLargeTiff: true) != MagickFormat.Tiff)
             throw Invalid("Use a locally converted CMYK TIFF for replacement.");
         try
         {
@@ -92,27 +147,30 @@ internal static class Phase2Image
         }
     }
 
-    private static MagickFormat ReadFormat(FileStream source)
+    private static MagickFormat ReadFormat(FileStream source, bool allowLargeTiff = false)
     {
         Span<byte> header = stackalloc byte[12];
-        if (source.Length < header.Length || source.Length > MaxFileBytes)
+        long size = source.Length;
+        if (size < header.Length || size > (allowLargeTiff ? MaxCmykTiffBytes : MaxFileBytes))
             throw Invalid("Bitmap file size is out of range.");
         source.ReadExactly(header);
         source.Position = 0;
+        if (header[..4].SequenceEqual("II\x2a\0"u8) || header[..4].SequenceEqual("MM\0\x2a"u8))
+            return MagickFormat.Tiff;
+        if (size > MaxFileBytes)
+            throw Invalid("Bitmap file size is out of range.");
         if (header[..8].SequenceEqual(new byte[] { 137, 80, 78, 71, 13, 10, 26, 10 }))
             return MagickFormat.Png;
         if (header[0] == 0xff && header[1] == 0xd8 && header[2] == 0xff)
             return MagickFormat.Jpeg;
         if (header[..4].SequenceEqual("RIFF"u8) && header[8..].SequenceEqual("WEBP"u8))
             return MagickFormat.WebP;
-        if (header[..4].SequenceEqual("II\x2a\0"u8) || header[..4].SequenceEqual("MM\0\x2a"u8))
-            return MagickFormat.Tiff;
         throw Invalid("Unsupported bitmap format.");
     }
 
     private static void ValidateDimensions(uint width, uint height)
     {
-        if (width == 0 || height == 0 || (ulong)width * height > MaxPixels)
+        if (width is 0 or > MaxEdge || height is 0 or > MaxEdge || (ulong)width * height > MaxPixels)
             throw Invalid("Bitmap dimensions are out of range.");
     }
 

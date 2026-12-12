@@ -42,6 +42,7 @@ class DreaminaOssConfig(BaseModel):
 
     executor_url: str
     download_host: str
+    timeout_seconds: float = Field(default=260, gt=0, le=360)
 
     @field_validator("executor_url")
     @classmethod
@@ -64,7 +65,7 @@ class ExecutorResult(BaseModel):
     image_urls: list[str] = Field(min_length=1, max_length=4)
 
 
-def _validate_signed_url(value: str, download_host: str, now: datetime) -> None:
+def _signed_object_key(value: str, download_host: str, now: datetime) -> str:
     parsed = _https_url(value)
     if parsed.hostname != download_host or re.search(r"%(?![0-9a-fA-F]{2})", parsed.query):
         raise ValueError("invalid OSS destination or query")
@@ -85,34 +86,48 @@ def _validate_signed_url(value: str, download_host: str, now: datetime) -> None:
     signed_at = datetime.strptime(fields["x-oss-date"], "%Y%m%dT%H%M%SZ").replace(tzinfo=timezone.utc)
     if ttl > 600 or signed_at > now + timedelta(seconds=30) or signed_at + timedelta(seconds=ttl) <= now:
         raise ValueError("invalid OSS link lifetime")
+    return parsed.path
+
+
+class DreaminaOssBusy(DreaminaError):
+    pass
+
+
+class DreaminaOssRejected(DreaminaError):
+    pass
 
 
 class DreaminaOssService:
     def __init__(
-        self, config: DreaminaOssConfig, bearer: str | None, *, timeout: float, max_concurrent: int,
+        self, config: DreaminaOssConfig, bearer: str | None, *, max_concurrent: int,
     ) -> None:
         self.config = config
         self.bearer = bearer if bearer and re.fullmatch(r"[!-~]{1,512}", bearer) else None
-        self.timeout = timeout
+        self.timeout = config.timeout_seconds
         self.slots = asyncio.Semaphore(max_concurrent)
 
     async def generate(
         self, client: httpx.AsyncClient, prompt: str, aspect_ratio: str, n: int,
     ) -> list[str]:
         try:
-            async with asyncio.timeout(self.timeout), self.slots:
+            await asyncio.wait_for(self.slots.acquire(), min(5, self.timeout))
+        except TimeoutError:
+            raise DreaminaOssBusy("Dreamina executor is busy") from None
+        try:
+            async with asyncio.timeout(self.timeout):
                 data = await self._metadata(client, prompt, aspect_ratio, n)
                 result = ExecutorResult.model_validate_json(data)
-                if len(result.image_urls) != n or len(set(result.image_urls)) != n:
-                    raise ValueError("unexpected OSS image count")
                 now = datetime.now(timezone.utc)
-                for url in result.image_urls:
-                    _validate_signed_url(url, self.config.download_host, now)
+                keys = {_signed_object_key(url, self.config.download_host, now) for url in result.image_urls}
+                if len(result.image_urls) != n or len(keys) != n:
+                    raise ValueError("unexpected OSS image count")
                 return result.image_urls
         except (TimeoutError, httpx.TimeoutException):
             raise DreaminaTimeout("Dreamina executor timed out") from None
         except (httpx.HTTPError, ValidationError, ValueError, OverflowError):
             raise DreaminaError("Dreamina executor metadata unavailable") from None
+        finally:
+            self.slots.release()
 
     async def _metadata(
         self, client: httpx.AsyncClient, prompt: str, aspect_ratio: str, n: int,
@@ -122,6 +137,12 @@ class DreaminaOssService:
             headers={"Authorization": f"Bearer {self.bearer}", "Accept": "application/json"},
             json={"prompt": prompt, "aspect_ratio": aspect_ratio, "n": n},
         ) as response:
+            if response.status_code == 429:
+                raise DreaminaOssBusy("Dreamina executor is busy")
+            if response.status_code == 504:
+                raise DreaminaTimeout("Dreamina executor timed out")
+            if response.status_code == 422:
+                raise DreaminaOssRejected("Dreamina executor rejected the request")
             response.raise_for_status()
             media_type = response.headers.get("Content-Type", "").partition(";")[0].strip().lower()
             encoding = response.headers.get("Content-Encoding", "identity").strip().lower()
