@@ -370,7 +370,31 @@ async fn lock_admin(state: State<'_, AppState>, grant: String) -> AppResult<()> 
     Ok(())
 }
 
+#[cfg(windows)]
+fn instance_signal() -> Option<std::os::windows::io::OwnedHandle> {
+    use std::os::windows::io::FromRawHandle;
+    use windows_sys::Win32::{
+        Foundation::{GetLastError, ERROR_ALREADY_EXISTS},
+        System::Threading::{CreateEventW, SetEvent},
+    };
+    // An auto-reset event also queues a second launch during WebView startup.
+    let name = windows_sys::core::w!("Local\\CDRPrepress.Desktop.Show.4D46A81D");
+    unsafe {
+        let handle = CreateEventW(std::ptr::null(), 0, 0, name);
+        assert!(!handle.is_null(), "failed to create desktop instance event");
+        let existing = GetLastError() == ERROR_ALREADY_EXISTS;
+        let owner = std::os::windows::io::OwnedHandle::from_raw_handle(handle);
+        if existing {
+            SetEvent(handle);
+            return None;
+        }
+        Some(owner)
+    }
+}
+
 fn main() {
+    #[cfg(windows)]
+    let Some(signal) = instance_signal() else { return };
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(4)
         .enable_all()
@@ -379,8 +403,21 @@ fn main() {
     tauri::async_runtime::set(runtime.handle().clone());
 
     tauri::Builder::default()
-        .setup(|app| {
+        .setup(move |app| {
             let window = app.get_webview_window("main").ok_or_else(|| AppError::new("伴侣窗口缺失。"))?;
+            #[cfg(windows)]
+            {
+                use std::os::windows::io::AsRawHandle;
+                use windows_sys::Win32::System::Threading::{WaitForSingleObject, INFINITE};
+                let existing = window.clone();
+                std::thread::spawn(move || {
+                    while unsafe { WaitForSingleObject(signal.as_raw_handle(), INFINITE) } == 0 {
+                        let _ = existing.unminimize();
+                        let _ = existing.show();
+                        let _ = existing.set_focus();
+                    }
+                });
+            }
             let data = app.path().app_local_data_dir()?;
             let default_icc = app.path().resolve("resources/JapanColor2011Coated.icc", BaseDirectory::Resource)?;
             let executable = std::env::current_exe()?;
