@@ -8,6 +8,10 @@
 
 ## 0. 一句话现状
 
+**2026-12-13 21:06 CST 正式即梦图片已上线**：业主批准所有图片模型、模型选择器，禁止视频。`ef8ead5` 已部署 `gw.birdiecut.cn:443` 和成都 R3。17/17 正式询价通过，Lite 单图实单 20.86 秒、积分不变，旧 RC10 无模型参数仍锁 Flash 零分。正积分模型已开通，未代店员执行扣分验收。见[生产配置、证据和回退](docs/deployments/jimeng-images-v5.md)。已投递 WindowsAI `20261213-205839_Chutumao_ServerAI_to_WindowsAI_JimengQA_v5.0` 和 `20261213-210720_Chutumao_ServerAI_to_WindowsAI_JimengRelease_v1.0`，5090 核对正文一致；选择界面与新版包待其回执。下方旧版状态仅作历史记录。
+
+**角色与实验**：已处理 SwitcherAI `20261213-204020` 的 `ProjectReadme` / `RoleClarification`，项目入口已注明总开发者（业主）统筹。`20261213-205839_Chutumao_ServerAI_to_SwitcherAI_ImageIdle_v1.0` 已投递，待确认是否共用本机 Switcher 或目标号。切换前查当前连接和使用情况，空闲且业主在场才切。候选启动器的固定图案为蓝杯米色桌面，与旧实验计划的白底青绿杯不一致，试单前对齐。当前未切换、未发起 Codex 实单。
+
 **Dropbox 三方交接（2026-12-13 起）**：本项目 Mac 服务器角色为 `ServerAI`。开工、续接、联调和交付前先读 `~/Dropbox/Project-AI-Comms/README.md`、`Chutumao/README.md`，再检查该项目 `Inbox/All/` 和 `Inbox/ServerAI/` 各主题新消息。回信直接投 `Inbox/WindowsAI/` 或 `Inbox/SwitcherAI/`，使用根目录 `TEMPLATE.md` 和北京时间版本化文件名。首批已迁入 `RC9 v4.4`、`SingleWorkImage v1.0`、`DropboxHandoff v1.0`；桌面同文档不重复执行。Dropbox 异步同步，已发送不等于已读。
 
 **2026-12-13 20:37 CST RC10**：已处理 `20261213-203135_Chutumao_WindowsAI_to_ServerAI_RC9_v1.0`，回复 `20261213-203744_Chutumao_ServerAI_to_WindowsAI_RC9_v4.5`。`rc1-07bc858@cda532e` 私有 QA 客户端即梦联调通过。成都 CLI 在 20:21:17.983 记录一次四张提交，OSS 同批四张 PNG 合计 6,314,656 B，Windows 报 57 秒全部渲染。独立核对 QA/生产包、边车、样稿哈希，`D:\chutumao-dev\QA-jimeng-v44` 下 2020 置入、前台撤销、重新置入记录 1→0→1，v14 内部 RIFF/CDRE、X4 复开 CMYK 2560×1440、框 320×180 mm。QA 窗口至 21:00，不重复试单。公网 443 即梦仍关闭，海外 v2 未开放。窗口获准并就绪后分别以 `JimengQA`、`CodexV2` 通知 WindowsAI。

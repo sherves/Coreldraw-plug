@@ -76,6 +76,8 @@ server {
 | --- | --- | --- |
 | `GET /api/v1/bootstrap` | 店员 | `200 {"payload":"…"}`。编码载荷和整个 JSON 响应均严格小于 2,000 字节。 |
 | `GET /api/v1/capabilities` | 店员 | `jimeng.enabled` 表示 OSS 转发配置和服务口令已就位，不做实时扣费探测。 |
+| `GET /api/v1/jimeng/models` | 店员 | 查询 2K 图片目录、默认模型、每款支持的张数及提示词长度。 |
+| `POST /api/v1/jimeng/quote` | 店员 | 文生图参数加 `model`，只保存草稿和报价。整批上限 `max_credits` 与一次性 `quote_id` 需随原请求传入生成接口。详见 [V5](../docs/deployments/jimeng-images-v5.md)。 |
 | `POST /api/v1/jimeng/generate` | 店员 | `{"prompt":"红金促销底纹","aspect_ratio":"16:9","n":4}`。`n` 可用 1、2、4，默认 1。成功返回 `image_urls`、`reference_face_detected: false`、`image_origin: "oss"`。传入 `ref` 返回 `422` 和 `suggested_channel: "nano_banana_3"`。未配置执行器或服务口令（32–512 个可见 ASCII）时返回 503 和 `X-CDR-Submission: not-submitted`。提交后店员被撤权返回 403，禁止自动重提。 |
 | `GET /api/v1/jimeng/credit` | 店员 | `200 {"remaining_credit":125}`。客户端可定期轮询。网关按 `credit_cache_seconds` 缓存最近一次成功结果，并合并同时到达的查询。 |
 | `PUT /api/v1/admin/subscription-source` | 管理员 | `{"url":"https://…"}` 或 `{"inline":"vless://…"}`。验证门店节点后原子写入配置并返回 `204`。 |
@@ -85,7 +87,7 @@ server {
 
 ### 私有 OSS 元数据接入
 
-`dreamina_oss_executor` 缺省为 `null`。接入时由协调者在受保护配置中填入固定任务地址 `executor_url` 和精确的公网桶主机名 `download_host`，并通过受保护环境变量 `GATEWAY_CN_DREAMINA_OSS_EXECUTOR_BEARER` 注入独立服务口令。异机地址使用有效 TLS 证书和 HTTPS 443 端口；成都同机仅接受精确值 `unix:/run/cdr-jimeng-http.sock`，强制 httpx UDS、固定 `/generate`、不重试。`download_host` 的格式为 `<bucket>.oss-cn-<region>.aliyuncs.com`。缺少执行器口令时，生成端点返回 `503`。
+`dreamina_oss_executor` 缺省为 `null`。接入时在受保护配置中填入固定任务地址 `executor_url` 和精确的公网桶主机名 `download_host`。异机地址使用有效 TLS 证书、HTTPS 443 端口和受保护环境变量 `GATEWAY_CN_DREAMINA_OSS_EXECUTOR_BEARER`；成都同机仅接受精确值 `unix:/run/cdr-jimeng-http.sock`，通过 systemd `LoadCredential=executor:…` 注入口令，强制 httpx UDS、固定 `/generate` 和 `/quote`、不重试。仅同机可设 `quoted_images=true`。`download_host` 的格式为 `<bucket>.oss-cn-<region>.aliyuncs.com`。未配置执行器时生成端点返回 `503`。
 
 国内网关用执行器口令发送 `POST` 到上述固定任务地址，请求 JSON 为 `{"prompt":"红金促销底纹","aspect_ratio":"16:9","n":4}`。执行器以 `200` 返回 `{"image_urls":[…]}`，张数与请求一致。网关按 OSS 对象键去重，核对 HTTPS 主机、OSS V4 签名字段和最长 600 秒的有效期，将原链接与 `image_origin: "oss"` 返回店员。执行器响应只接受未压缩的 `application/json`，上限 24 KiB，禁止重定向。请求不受支持、执行器繁忙、超时分别返回 `422`、`429`、`504`，其它执行器故障返回 `502`。
 
@@ -110,7 +112,7 @@ server {
   resource download "$DREAMINA_RESOURCE_ID" --project-id "$DREAMINA_PROJECT" --output "$DREAMINA_TEMP_FILE"
 ```
 
-提交时记录提交 ID，并用返回的 `data.submission.submitId` 核对关联。等待超时或退出码 `20` 时用 `operation status` 查询同一提交。完成结果使用 `data.resources[].resourceId` 和资源状态，下载回执提供 `path`、`size`、`sha256`。四张真实候选已验证，[联调入口](../docs/deployments/jimeng-oss-chengdu.md) 仅限回环，正式域名仍然关闭即梦。
+提交时记录提交 ID，并用返回的 `data.submission.submitId` 核对关联。等待超时或退出码 `20` 时用 `operation status` 查询同一提交。完成结果使用 `data.resources[].resourceId` 和资源状态，下载回执提供 `path`、`size`、`sha256`。四张真实候选已验证，正式图片入口见 [V5](../docs/deployments/jimeng-images-v5.md)。
 
 ### Bootstrap 载荷 v1
 
