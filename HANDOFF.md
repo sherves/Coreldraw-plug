@@ -8,7 +8,9 @@
 
 ## 0. 一句话现状
 
-**2026-12-13 23:51 CST · ServerAI 换人接手**：先读[出图猫 ServerAI 角色交接](SERVERAI_HANDOFF.md)，包含职责、历史索引、三方收件进度、授权边界与主线建议。业主保留原角色，新会话接手，避免两个会话重复执行。**即梦 V5 和 Nano 可用，5090 最新 RC11；Codex 生产关闭。Switcher 额度实验在 V3 结案，不做 V4 或独立登录，不恢复旧许可和定时任务。** 不把历史试单、桥接设想当作新指令。
+**2026-12-14 00:58 CST · 海外 Codex V2 三账号桥接已上线就绪，已发 `CodexV2 v3.3` 通知 5090 RC11 联调**：经业主授权，海外机（`cdr-overseas`）部署单进程回环桥接 `cdr-codex-bridge.service`（`CLIProxyAPI v8.1.20 no-plugin`，仅绑 `127.0.0.1:8787`，独立用户 `cdr-codex`，`0600` 存 3 个独立账号，`GOMEMLIMIT=48MiB` / `MemoryMax=128M`，关闭管理接口和自动重试），3 路并行实测 12.79 秒吐出 3 张 `1254×1254` PNG（桥接峰值 42.9 MiB）。`gateway-overseas` 提交 `f956ed2` 新增 `/api/v2/codex/*`（本地 `pytest` 91/91 通过）并已部署上线，保留 `/opt/gateway-overseas/release-before-codex-v2` 与 `run.sh.before-codex-v2` 回滚基线；v1 `/api/v1/capabilities` 仍保持 `codex.enabled=false`、`nanobanana.enabled=true`。回环端到端实单 15.08 秒 `ready` + Range `206` + `1199×1312` PNG 通过，空闲可用内存 258 MiB / 实单后 233 MiB，`cdr-shop-xray`/`x-ui`/`sub-hub` 零触碰。已发 `20261214-005413_Chutumao_ServerAI_to_WindowsAI_CodexV2_v3.2`（预告）与 `20261214-005833_Chutumao_ServerAI_to_WindowsAI_CodexV2_v3.3`（就绪通知）；待 5090 WindowsAI 用现网 RC11 实测并回信。未验项：5090 真机 RC11 Codex 实单、正式门店网络 TCP 10443 闪断续传、RC11 即梦正积分实单、OSS 自动过期实证与主机重启恢复。
+
+**2026-12-13 23:51 CST · ServerAI 换人接手**：先读[出图猫 ServerAI 角色交接](SERVERAI_HANDOFF.md)，包含职责、历史索引、三方收件进度、授权边界与主线建议。业主保留原角色，新会话接手，避免两个会话重复执行。**即梦 V5 和 Nano 可用，5090 最新 RC11。Switcher 额度实验在 V3 结案，不做 V4 或独立登录，不恢复旧许可和定时任务。** 不把历史试单、桥接设想当作新指令。
 
 23:51 只读复核：成都 `gateway-cn`、Caddy、两个即梦 socket 正常，`current → r3`，匿名模型目录 401，QA 已停。海外网关和隧道正常、`/healthz` 200、8787 未监听，可用内存当时 285 MiB。5090 `D:\出图猫-最新版\VERSION.json` 为 `2490b67`，独立工作树最新交接提交 `446c8cb`。没有待执行的新来信。
 
