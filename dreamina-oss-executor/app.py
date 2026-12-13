@@ -48,6 +48,8 @@ class Job(BaseModel):
     prompt: str = Field(min_length=1, max_length=2000, pattern=r"^[^\x00]+$")
     aspect_ratio: str = Field(pattern=r"^(1:1|4:3|3:4|16:9|9:16|3:2|2:3|21:9)$")
     n: int = Field(default=1, strict=True)
+    model: str | None = Field(None, pattern=r"^[a-z0-9_.]{1,64}$")
+    max_credits: int | None = Field(None, strict=True, ge=0, le=1_000_000)
 
 
 class RoleCredentials(oss.credentials.CredentialsProvider):
@@ -291,15 +293,54 @@ def generate(config: Settings, job: Job, run: JobRun | None = None) -> list[str]
     return publish(config, str(uuid4()), job.n, run, job)
 
 
-def submit(config: CliSettings, job: Job, submit_id: str, run: JobRun) -> None:
-    project = ["--project-id", config.project]
-    ceiling = config.credit_ceiling if isinstance(config, Settings) else 0
-    # A lost response can be investigated by operation ID without recording the prompt or links.
-    LOGGER.info("Dreamina submission attempt id=%s count=%d", submit_id, job.n)
-    submission = cli_json(config, [
-        "node", "create", "image", *project, "--mode", "t2i", "--model", config.model,
+def image_args(config: CliSettings, job: Job) -> list[str]:
+    if job.model is not None and os.getenv("DREAMINA_QUOTED_IMAGES") != "1":
+        raise ValueError("Quoted models are disabled")
+    return [
+        "node", "create", "image", "--project-id", config.project, "--mode", "t2i",
+        "--model", job.model or config.model,
         "--ratio", job.aspect_ratio, "--resolution", "2K", "--count", str(job.n),
-        f"--prompt={job.prompt}", "--credit-ceiling", str(ceiling),
+        f"--prompt={job.prompt}",
+    ]
+
+
+def quote_image(config: CliSettings, job: Job, run: JobRun) -> int:
+    if not job.model or job.max_credits is not None:
+        raise ValueError("Expected a model without approval")
+    draft = cli_json(config, [
+        *image_args(config, job), "--title", "出图猫询价", "--run=false",
+    ], 35, run)
+    node = draft["node"]
+    gen = node["generation"]
+    expected = {"model": job.model, "mode": "t2i", "ratio": job.aspect_ratio,
+                "resolution": "2K", "outputCount": job.n}
+    if (node["type"] != "image" or any(gen.get(k) != v for k, v in expected.items())
+            or not node["nodeId"] or draft.get("submission")):
+        raise RuntimeError("Unexpected image draft")
+    result = cli_json(config, [
+        "node", "quote", "--project-id", config.project, "--node-id", node["nodeId"],
+    ], 35, run)
+    item, = result["items"]
+    cost = result["totalMaxCredits"]
+    if (result.get("confirmable") is not True or item.get("error") or item.get("generationDiff")
+            or item["nodeId"] != node["nodeId"] or type(cost) is not int or not 0 <= cost <= 1_000_000
+            or item["maxCredits"] != cost):
+        raise RuntimeError("Unexpected image estimate")
+    return cost
+
+
+def submit(config: CliSettings, job: Job, submit_id: str, run: JobRun) -> None:
+    if (job.model is None) != (job.max_credits is None):
+        raise ValueError("Model and approved ceiling must be supplied together")
+    ceiling = config.credit_ceiling if isinstance(config, Settings) else 0
+    if job.max_credits is not None:
+        ceiling = job.max_credits
+    args = image_args(config, job)
+    # A lost response can be investigated by operation ID without recording the prompt or links.
+    LOGGER.info("Dreamina submission attempt id=%s count=%d model=%s ceiling=%d",
+                submit_id, job.n, job.model or config.model, ceiling)
+    submission = cli_json(config, [
+        *args, "--credit-ceiling", str(ceiling),
         "--submit-id", submit_id, "--run",
     ], 35, run)
     receipt = submission.get("submission", {})
@@ -467,6 +508,7 @@ def create_app() -> FastAPI:
     app = FastAPI(docs_url=None, openapi_url=None, redoc_url=None, lifespan=lifespan)
     slot = asyncio.Lock()
 
+    @app.post("/quote")
     @app.post("/generate")
     async def post(request: Request):
         supplied = request.headers.get("Authorization", "").encode("utf-8")
@@ -486,14 +528,21 @@ def create_app() -> FastAPI:
             job = Job.model_validate_json(data)
         except ValidationError:
             raise HTTPException(422, "Invalid request") from None
-        if job.n not in (1, 2, 4) or "\0" in job.prompt:
+        quote = request.scope["route"].path == "/quote"
+        if (job.n not in (1, 2, 4) or "\0" in job.prompt
+                or (quote and (not job.model or job.max_credits is not None or not config.cli_socket))
+                or (not quote and (job.model is None) != (job.max_credits is None))):
             raise HTTPException(422, "Invalid request")
         if slot.locked():
             raise HTTPException(429, "Dreamina executor is busy")
         async with slot:
             run = JobRun(config)
             loop = asyncio.get_running_loop()
-            worker = loop.run_in_executor(None, generate, config, job, run)
+            if quote:
+                from cli_channel import remote_quote
+                worker = loop.run_in_executor(None, remote_quote, config, job, run)
+            else:
+                worker = loop.run_in_executor(None, generate, config, job, run)
             disconnected = asyncio.create_task(wait_for_disconnect(request))
             completed = False
             try:
@@ -503,9 +552,9 @@ def create_app() -> FastAPI:
                     raise JobCancelled()
                 if not worker.done():
                     raise TimeoutError()
-                links = worker.result()
+                result = worker.result()
                 completed = True
-                return {"image_urls": links}
+                return {"max_credits": result} if quote else {"image_urls": result}
             except JobCancelled:
                 raise HTTPException(499, "Gateway disconnected") from None
             except StorageUnavailable:

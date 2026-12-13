@@ -9,11 +9,11 @@ import socket
 import stat
 from contextlib import closing
 from pathlib import Path
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from pydantic import BaseModel, ConfigDict
 
-from app import CliSettings, Job, JobCancelled, JobRun, Settings, local_originals
+from app import CliSettings, Job, JobCancelled, JobRun, Settings, local_originals, quote_image
 
 FLASH = "high_aes_general_v50_flash"
 MAX_PACKET = 32 * 1024
@@ -25,6 +25,7 @@ class Request(BaseModel):
     submission: UUID
     count: int
     job: Job | None  # None means operator recovery, never a new generation.
+    quote: bool = False
 
 
 def serve_one(peer: socket.socket, config: CliSettings) -> None:
@@ -38,6 +39,12 @@ def serve_one(peer: socket.socket, config: CliSettings) -> None:
         raise ValueError("Invalid CLI job")
     run = JobRun(config, disconnected=disconnected)
     peer.settimeout(30)
+    if request.quote:
+        if request.job is None:
+            raise ValueError("Missing quote job")
+        cost = quote_image(config, request.job, run)
+        peer.sendall(str(cost).encode())
+        return
     with closing(local_originals(config, str(request.submission), request.count, run, request.job)) as images:
         for index, (image, receipt, resource) in enumerate(images, 1):
             run.remaining()
@@ -50,9 +57,23 @@ def serve_one(peer: socket.socket, config: CliSettings) -> None:
                 raise JobCancelled()
 
 
+def remote_quote(config: Settings, job: Job, run: JobRun) -> int:
+    request = Request(project=UUID(config.project), submission=uuid4(), count=job.n, job=job, quote=True)
+    with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as peer:
+        peer.settimeout(min(3, run.remaining()))
+        peer.connect(config.cli_socket)
+        peer.sendall(request.model_dump_json().encode())
+        while not select.select([peer], [], [], min(0.1, run.remaining()))[0]:
+            pass
+        cost = peer.recv(MAX_PACKET)
+        if not cost.isdigit() or len(cost) > 7 or int(cost) > 1_000_000:
+            raise RuntimeError("Invalid quote response")
+        return int(cost)
+
+
 def remote_originals(config: Settings, submit_id: str, count: int, run: JobRun, job: Job | None):
     if config.model != FLASH or config.credit_ceiling != 0:
-        raise ValueError("CLI channel requires zero-credit Flash")
+        raise ValueError("Unquoted default must be zero-credit Flash")
     request = Request(project=UUID(config.project), submission=UUID(submit_id), count=count, job=job)
     with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as peer:
         peer.settimeout(min(3, run.remaining()))
@@ -91,7 +112,7 @@ def main():
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
     if (os.environ.get("LISTEN_PID") != str(os.getpid()) or os.environ.get("LISTEN_FDS") != "1"
             or os.environ["DREAMINA_MODEL"] != FLASH or os.environ["DREAMINA_CREDIT_CEILING"] != "0"):
-        raise RuntimeError("Require systemd socket activation and zero-credit Flash")
+        raise RuntimeError("Require systemd socket activation and zero-credit Flash default")
     config = CliSettings(Path(os.environ["DREAMINA_CLI"]), os.environ["DREAMINA_PROFILE"],
                          str(UUID(os.environ["DREAMINA_PROJECT"])), FLASH)
     with socket.socket(fileno=3) as server:

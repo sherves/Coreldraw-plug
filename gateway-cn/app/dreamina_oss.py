@@ -44,6 +44,7 @@ class DreaminaOssConfig(BaseModel):
 
     executor_url: str
     download_host: str
+    quoted_images: bool = False
     timeout_seconds: float = Field(default=260, gt=0, le=360)
 
     @field_validator("executor_url")
@@ -67,6 +68,11 @@ class DreaminaOssConfig(BaseModel):
 class ExecutorResult(BaseModel):
     model_config = ConfigDict(extra="forbid", hide_input_in_errors=True, strict=True)
     image_urls: list[str] = Field(min_length=1, max_length=4)
+
+
+class ExecutorQuote(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    max_credits: int = Field(ge=0, le=1_000_000)
 
 
 def _signed_object_key(value: str, download_host: str, now: datetime) -> str:
@@ -123,14 +129,25 @@ class DreaminaOssService:
 
     async def generate(
         self, client: httpx.AsyncClient, prompt: str, aspect_ratio: str, n: int,
-    ) -> list[str]:
+        *, model: str | None = None, max_credits: int | None = None, quote: bool = False,
+    ) -> list[str] | int:
+        body = {"prompt": prompt, "aspect_ratio": aspect_ratio, "n": n}
+        if model is not None or quote or max_credits is not None:
+            if (not self.config.quoted_images or self.config.executor_url != LOCAL_EXECUTOR
+                    or not model or quote != (max_credits is None)):
+                raise DreaminaOssRejected("Invalid quoted image request")
+            body["model"] = model
+            if not quote:
+                body["max_credits"] = max_credits
         try:
             await asyncio.wait_for(self.slots.acquire(), min(5, self.timeout))
         except TimeoutError:
             raise DreaminaOssBusy("Dreamina executor is busy") from None
         try:
             async with asyncio.timeout(self.timeout):
-                data = await self._metadata(client, prompt, aspect_ratio, n)
+                data = await self._metadata(client, body, quote)
+                if quote:
+                    return ExecutorQuote.model_validate_json(data).max_credits
                 result = ExecutorResult.model_validate_json(data)
                 now = datetime.now(timezone.utc)
                 keys = {_signed_object_key(url, self.config.download_host, now) for url in result.image_urls}
@@ -145,13 +162,14 @@ class DreaminaOssService:
             self.slots.release()
 
     async def _metadata(
-        self, client: httpx.AsyncClient, prompt: str, aspect_ratio: str, n: int,
+        self, client: httpx.AsyncClient, body: dict, quote: bool,
     ) -> bytearray:
         async with client.stream(
-            "POST", "http://localhost/generate" if self.config.executor_url == LOCAL_EXECUTOR
+            "POST", ("http://localhost/quote" if quote else "http://localhost/generate")
+            if self.config.executor_url == LOCAL_EXECUTOR
             else self.config.executor_url, follow_redirects=False,
             headers={"Authorization": f"Bearer {self.bearer}", "Accept": "application/json"},
-            json={"prompt": prompt, "aspect_ratio": aspect_ratio, "n": n},
+            json=body,
         ) as response:
             if response.status_code == 429:
                 raise DreaminaOssBusy("Dreamina executor is busy")

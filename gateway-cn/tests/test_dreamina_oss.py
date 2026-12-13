@@ -7,7 +7,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from app.dreamina_oss import MAX_METADATA_BYTES, DreaminaOssConfig
+from app.dreamina_oss import LOCAL_EXECUTOR, MAX_METADATA_BYTES, DreaminaOssConfig
 from app.main import create_app
 from test_api import ADMIN_PASSWORD, bearer, configured_gateway
 
@@ -15,6 +15,55 @@ ROUTE = "/api/v1/jimeng/generate"
 EXECUTOR_URL = "https://executor.example.invalid/v1/generate"
 OSS_HOST = "fixtures.oss-cn-example.aliyuncs.com"
 EXECUTOR_TOKEN = "mock-executor-token-for-offline-tests"
+
+
+def test_image_quote_requires_exact_staff_job_cost_and_single_use(oss_gateway, configured_gateway):
+    quote = "/api/v1/jimeng/quote"
+    catalog = "/api/v1/jimeng/models"
+    job = {"prompt": "白底杯", "model": "seedream_5.5", "aspect_ratio": "1:1", "n": 1}
+    calls = []
+
+    def upstream(request):
+        body = json.loads(request.content)
+        calls.append(request.url.path)
+        if request.url.path == "/quote":
+            assert body == job
+            return httpx.Response(200, json={"max_credits": 6})
+        assert body == dict(job, max_credits=6)
+        return httpx.Response(200, json={"image_urls": [signed_link()]})
+
+    client, auth = oss_gateway(upstream, dreamina_oss_executor={
+        "executor_url": LOCAL_EXECUTOR, "quoted_images": True, "download_host": OSS_HOST,
+    })
+    with client:
+        assert client.get(catalog).status_code == 401
+        assert client.post(quote, json=job).status_code == 401
+        models = client.get(catalog, headers=auth).json()["models"]
+        assert len({m["id"] for m in models}) == 17
+        assert client.post(ROUTE, json=job, headers=auth).status_code == 422
+        for invalid in ({"model": "video"}, {"model": "jm_image_model_oa_it", "n": 2},
+                        {"model": "jm_image_model_yc_mj82"}, {"max_credits": 0}, {"mode": "video"}):
+            assert client.post(quote, json=job | invalid, headers=auth).status_code == 422
+        reply = client.post(quote, json=job, headers=auth).json()
+        assert reply.pop("expires_in") == 300 and reply["max_credits"] == 6
+        approved = job | reply
+        for change in ({"prompt": "new"}, {"model": "seedream_4.7"}, {"n": 2}, {"aspect_ratio": "4:3"},
+                       {"max_credits": 7}, {"max_credits": True}, {"quote_id": "a" * 48}):
+            assert client.post(ROUTE, json=approved | change, headers=auth).status_code == 422
+        other = bearer(configured_gateway[2][1])
+        assert client.post(ROUTE, json=approved, headers=other).status_code == 422
+        assert client.post(ROUTE, json=approved, headers=auth).status_code == 200
+        assert client.post(ROUTE, json=approved, headers=auth).status_code == 422
+        assert calls == ["/quote", "/generate"]
+
+
+def test_expired_quote_is_not_redeemable(monkeypatch):
+    from app import jimeng_images
+
+    quotes = jimeng_images.Quotes()
+    receipt = quotes.issue("staff", b"job", 0)
+    monkeypatch.setattr(jimeng_images, "time", type("Clock", (), {"monotonic": lambda: float("inf")}))
+    assert not quotes.redeem(receipt["quote_id"], "staff", b"job", 0)
 
 
 def signed_link(index=1, *, ttl=600, signed_at=None):

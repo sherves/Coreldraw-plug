@@ -1,5 +1,5 @@
 [Unit]
-Description=Dreamina Flash CLI (zero credits; no OSS credentials)
+Description=Dreamina image CLI (unquoted Flash zero credits; no OSS credentials)
 Requires=cdr-jimeng-cli.socket
 After=cdr-jimeng-cli.socket network-online.target cdr-oss-imds.service
 

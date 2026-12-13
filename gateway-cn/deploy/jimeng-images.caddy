@@ -1,0 +1,14 @@
+gw.birdiecut.cn/api/v1/jimeng/* {
+	tls {
+		issuer acme https://acme-v02.api.letsencrypt.org/directory
+	}
+	@images path /api/v1/jimeng/credit /api/v1/jimeng/models /api/v1/jimeng/quote /api/v1/jimeng/generate
+	handle @images {
+		reverse_proxy 127.0.0.1:18000 {
+			transport http {
+				response_header_timeout 300s
+			}
+		}
+	}
+	respond 404
+}

@@ -100,6 +100,39 @@ def executor(monkeypatch):
     return config, storage, paths
 
 
+def test_quote_is_draft_only_and_confirmed_model_uses_exact_ceiling(executor, monkeypatch):
+    cfg, _, _ = executor
+    job = app.Job(**JOB, model="seedream_5.5")
+    run = app.JobRun(cfg)
+    with pytest.raises(ValueError):
+        app.quote_image(cfg, job, run)
+    monkeypatch.setenv("DREAMINA_QUOTED_IMAGES", "1")
+    calls = []
+
+    def cli(config, args, *rest):
+        calls.append(args)
+        if args[:2] == ["node", "quote"]:
+            return {"confirmable": True, "totalMaxCredits": 24,
+                    "items": [{"nodeId": "draft", "maxCredits": 24}]}
+        assert args[:3] == ["node", "create", "image"]
+        assert args[args.index("--model") + 1] == "seedream_5.5"
+        if "--run" in args:
+            assert args[args.index("--credit-ceiling") + 1] == "24"
+            return {"submission": {"submitId": "abc", "state": "accepted"}}
+        assert "--run=false" in args and "--submit-id" not in args
+        return {"node": {"type": "image", "nodeId": "draft", "generation": {
+            "mode": "t2i", "model": job.model, "resolution": "2K", "ratio": "16:9", "outputCount": 4,
+        }}}
+
+    monkeypatch.setattr(app, "cli_json", cli)
+    assert app.quote_image(cfg, job, run) == 24
+    with pytest.raises(ValueError):
+        app.submit(cfg, job, "abc", run)
+    assert len(calls) == 2 and all("--run" not in cmd for cmd in calls)
+    app.submit(cfg, job.model_copy(update={"max_credits": 24}), "abc", run)
+    assert len(calls) == 3 and "--run" in calls[-1]
+
+
 def test_zero_credit_ceiling_is_valid_but_negative_is_not(monkeypatch, tmp_path):
     token_file = tmp_path / "bearer"
     token_file.write_bytes(TOKEN)

@@ -24,9 +24,6 @@ def create_qa():
         "executor_url": LOCAL_EXECUTOR,
         "download_host": os.environ["JIMENG_QA_OSS_HOST"],
     }
-    os.environ["GATEWAY_CN_DREAMINA_OSS_EXECUTOR_BEARER"] = (
-        digest_path.parent / "executor"
-    ).read_text().strip()
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / "config.json"
         path.write_text(json.dumps(config))

@@ -25,9 +25,11 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from .dreamina_oss import (
-    DreaminaOssBusy, DreaminaOssConfig, DreaminaOssNotSubmitted, DreaminaOssRejected, DreaminaOssService,
+    LOCAL_EXECUTOR, DreaminaOssBusy, DreaminaOssConfig, DreaminaOssNotSubmitted, DreaminaOssRejected,
+    DreaminaOssService,
 )
 from .dreamina_service import DreaminaError, DreaminaService, DreaminaTimeout
+from .jimeng_images import DEFAULT_MODEL, MODELS, Quotes
 from .sub_vault import (
     DEFAULT_ITERATIONS,
     MAX_ITERATIONS,
@@ -48,6 +50,7 @@ STAFF_DIGEST = Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]
 NO_AUTH = {"WWW-Authenticate": "Bearer"}
 BODY_LIMITS = {
     ("POST", "/api/v1/jimeng/generate"): 24 * 1024,
+    ("POST", "/api/v1/jimeng/quote"): 24 * 1024,
     ("PUT", "/api/v1/admin/subscription-source"): MAX_SOURCE_BYTES,
     ("PUT", "/api/v1/admin/staff-tokens"): 16 * 1024,
 }
@@ -128,6 +131,12 @@ class GenerateRequest(InputModel):
     aspect_ratio: AspectRatio = "1:1"
     ref: Reference | None = None
     n: int = Field(1, strict=True)
+    model: str | None = Field(None, max_length=64)
+    quote_id: str | None = Field(None, pattern=r"^[a-f0-9]{48}$")
+    max_credits: int | None = Field(None, strict=True, ge=0, le=1_000_000)
+
+    def binding(self) -> bytes:
+        return self.model_dump_json(exclude={"quote_id", "max_credits"}).encode()
 
     @field_validator("n")
     @classmethod
@@ -272,11 +281,17 @@ def create_app(
     )
     oss = None
     if config.dreamina_oss_executor is not None:
+        executor_bearer = os.environ.get("GATEWAY_CN_DREAMINA_OSS_EXECUTOR_BEARER")
+        if config.dreamina_oss_executor.executor_url == LOCAL_EXECUTOR and os.getenv("CREDENTIALS_DIRECTORY"):
+            executor_bearer = (Path(os.environ["CREDENTIALS_DIRECTORY"]) / "executor").read_text().strip()
         oss = DreaminaOssService(
-            config.dreamina_oss_executor, os.environ.get("GATEWAY_CN_DREAMINA_OSS_EXECUTOR_BEARER"),
+            config.dreamina_oss_executor, executor_bearer,
             max_concurrent=config.dreamina_max_concurrent,
         )
     verifier = PasswordHasher()
+    quotes = Quotes()
+    quoted_images = bool(oss and oss.bearer and oss.config.quoted_images
+                         and oss.config.executor_url == LOCAL_EXECUTOR)
     admin_workers = anyio.CapacityLimiter(1)
     bootstrap_workers = anyio.CapacityLimiter(2)
     bearer = HTTPBearer(auto_error=False)
@@ -373,6 +388,13 @@ def create_app(
             "aspect_ratios": get_args(AspectRatio), "resolution": "2K", "image_origin": "oss",
         }}
 
+    @app.get("/api/v1/jimeng/models", dependencies=[Depends(staff)])
+    async def models():
+        if not quoted_images:
+            raise HTTPException(503, "Image selection disabled")
+        return {"default_model": DEFAULT_MODEL, "models": list(MODELS.values()), "resolution": "2K"}
+
+    @app.post("/api/v1/jimeng/quote")
     @app.post("/api/v1/jimeng/generate")
     async def generate(request: GenerateRequest, connection: Request, token: str = Depends(staff)):
         if request.ref is not None:
@@ -381,9 +403,22 @@ def create_app(
         if oss is None or oss.bearer is None:
             raise HTTPException(503, "Dreamina generation is disabled",
                                 headers={"X-CDR-Submission": "not-submitted"})
+        quote = connection.scope["route"].path == "/api/v1/jimeng/quote"
+        if quote or request.model_fields_set & {"model", "max_credits", "quote_id"}:
+            spec = MODELS.get(request.model)
+            if (not quoted_images or not spec or request.n not in spec["generation_counts"]
+                    or not request.prompt.strip() or len(request.prompt) > spec["max_prompt_length"]):
+                raise HTTPException(422, "Unsupported image model or parameters")
+            if quote:
+                if request.model_fields_set & {"max_credits", "quote_id"}:
+                    raise HTTPException(422, "Unexpected confirmation fields")
+            elif (request.max_credits is None or not request.quote_id or not quotes.redeem(
+                    request.quote_id, token, request.binding(), request.max_credits)):
+                raise HTTPException(422, "Fresh matching image quote required")
         try:
             forwarded = asyncio.create_task(
-                oss.generate(app.state.executor_client, request.prompt, request.aspect_ratio, request.n)
+                oss.generate(app.state.executor_client, request.prompt, request.aspect_ratio, request.n,
+                             model=request.model, max_credits=request.max_credits, quote=quote)
             )
             disconnected = asyncio.create_task(wait_for_disconnect(connection))
             try:
@@ -391,7 +426,7 @@ def create_app(
                 if disconnected.done():
                     disconnected.result()
                     raise HTTPException(499, "Client disconnected")
-                links = forwarded.result()
+                result = forwarded.result()
             finally:
                 forwarded.cancel()
                 disconnected.cancel()
@@ -413,7 +448,10 @@ def create_app(
             require_current_staff(token)
         except HTTPException:
             raise HTTPException(403, "Staff access revoked after submission") from None
-        return {"image_urls": links, "reference_face_detected": False, "image_origin": "oss"}
+        if quote:
+            return quotes.issue(token, request.binding(), result)
+        dreamina.cached_credit = None
+        return {"image_urls": result, "reference_face_detected": False, "image_origin": "oss"}
 
     @app.get("/api/v1/jimeng/credit")
     async def credit(token: str = Depends(staff)):
