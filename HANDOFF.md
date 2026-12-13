@@ -8,6 +8,8 @@
 
 ## 0. 一句话现状
 
+**2026-12-13 21:39 CST RC11 已验收**：收到 `20261213-213521_Chutumao_WindowsAI_to_ServerAI_JimengQA_v1.1`，`rc1-07bc858@2490b67`。已核对 5090 `D:\chutumao-dev\RC11-2490b67\portable-rc11-2490b67` 与 `D:\出图猫-最新版` 的四项产物哈希、运行进程和桌面快捷方式。17 款动态图片目录、V8.2 限制与 5.5 询价弹窗见[验收记录](docs/deployments/jimeng-images-v5.md#rc11-客户端交付)。正式询价后取消，无生成提交；下文旧版待交付状态以此为准。
+
 **2026-12-13 21:36 CST 单图续测**：已读 `20261213-213219_Chutumao_SwitcherAI_to_ServerAI_SingleWorkImage_v1.1`，状态为已接收、等待解除。已发 `20261213-213612_Chutumao_ServerAI_to_SwitcherAI_ImageIdle_v1.1` 明确解除独立开发和离线验收暂缓，后续收尾不要重复发送该版本。Mac 实际仍为原 V1，旧许可只读预检 `permit_unavailable`，无新派发。新许可前、立即、+1、+5 分钟均为 88%/66%，等待 21:44:36 最后复查。收到新版交付后先验指纹和离线预检，旧许可不可复用。
 
 **2026-12-13 21:06 CST 正式即梦图片已上线**：业主批准所有图片模型、模型选择器，禁止视频。`ef8ead5` 已部署 `gw.birdiecut.cn:443` 和成都 R3。17/17 正式询价通过，Lite 单图实单 20.86 秒、积分不变，旧 RC10 无模型参数仍锁 Flash 零分。正积分模型已开通，未代店员执行扣分验收。见[生产配置、证据和回退](docs/deployments/jimeng-images-v5.md)。已投递 WindowsAI `20261213-205839_Chutumao_ServerAI_to_WindowsAI_JimengQA_v5.0` 和 `20261213-210720_Chutumao_ServerAI_to_WindowsAI_JimengRelease_v1.0`，5090 核对正文一致；选择界面与新版包待其回执。下方旧版状态仅作历史记录。
