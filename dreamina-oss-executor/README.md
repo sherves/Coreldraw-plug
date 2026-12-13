@@ -1,6 +1,8 @@
 # 即梦 OSS 执行器
 
-仅部署到与私有 OSS 桶同地域的**独立中国区 Linux 环境**。国内 `gateway-cn` 调用其 `POST /generate` 获取纯 JSON，其余图片流量为即梦 → 执行器 → OSS 内网，门店从 OSS 公网端点直拉。
+仅部署到与私有 OSS 桶同地域的中国区 Linux 环境。成都 ECS 允许同机隔离执行。国内 `gateway-cn` 调用 `POST /generate` 获取纯 JSON，图片流量为即梦 → 执行器 → OSS 内网，门店从 OSS 公网端点直拉。内网失败不得改用公网上传。
+
+**成都部署状态**：已用一次性隔离任务验证原单下载。现有 CLI 登录态和 ECS 角色属于不同系统用户；下述单进程配置本身不实现跨用户交接。常驻服务必须保留身份隔离，不能给网关用户开放 IMDS，也不能让 OSS 用户读取网关 HOME。见[真实交付记录](../docs/deployments/jimeng-oss-chengdu.md)。
 
 1. 安装 `dreamina-canvas` 1.5.2，在独立服务用户的 HOME 下完成 `--region cn --profile cdr-oss` 授权，选定专用画布。生产前确认模型可用画幅、报价、`--count 2/4` 与完成回执。
 2. 使用专用私有桶，开启阻止公共访问，保持版本控制关闭，给 `jobs/` 前缀配置 1 天删除生命周期。生成角色需要该前缀的 `oss:PutObject`、`oss:GetObject`、`oss:DeleteObject`，主动清理另需允许按 `jobs/` 列举对象的桶级 `oss:ListObjects`。优先向 SDK 注入短期 STS（含安全令牌）；长期 RAM 凭证仅配置在执行器的受保护服务环境。

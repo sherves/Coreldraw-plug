@@ -8,7 +8,7 @@
 
 ## 0. 一句话现状
 
-**2026-12-13 即梦续接**：国内网关已更新至 `e12eeff`，成都 ECS 到私有 OSS 的 8 个内网地址已连通。Flash 以 0 积分上限实测四张 2560×1440 均成功，原任务已留存。专用 RAM 角色已绑定，内网文本 PUT、签名和 [5090 四张合成样图直拉](docs/deployments/jimeng-oss-windows-v4.2.md) 通过。当前项目红线要求网关机零图片字节；即梦原图未转入 OSS，门店入口关闭。详见[即梦实测与回滚](docs/deployments/jimeng-oss-chengdu.md)。
+**2026-12-13 即梦续接**：国内网关版本 `e12eeff`。Flash 零积分原单四张 2560×1440 PNG 已经成都 ECS 隔离任务临时下载、内网上传私有 OSS，再由 5090 的原版 Rust 下载模块和 Mac 各自直拉，SHA-256 全部一致。ECS 临时文件及 OSS 本批副本已清理。此次为一次性原任务恢复，常驻隔离执行器、断连回滚和正式 UI 待验收，门店入口关闭。详见[即梦实测与回滚](docs/deployments/jimeng-oss-chengdu.md)。
 
 **2026-12-13 V4 云端**：国内、海外网关已部署 `60b2965`，见[发布及回滚记录](docs/deployments/gateway-v4-20261213.md)、[Windows 接口契约](docs/deployments/gateway-contract-v4.md)。Nano 已配置；即梦和 Codex 均关闭。Codex 完成无账号隔离探测，未部署生产账号。Windows 另有独立主线，按 5090 桌面 V4 交接及实际 Git 状态接续，下面免安装版为历史对照。
 
@@ -16,7 +16,7 @@
 
 **Phase 1 主流程已在 5090 真机跑通。** 先前的 CorelDRAW 2021 已通过生产生图、四段下载和置入；现用 CorelDRAW 2020 已通过边车选框、CMYK 置入、单步撤销和另存 v14。同一台 5090 上的 CorelDRAW X4 已打开该样稿，结构、尺寸和 CMYK 位图保持一致。受控 TCP 断流续传已通过，生产线路实地闪断待测。Codex 订阅桥接尚未部署。
 
-Phase 2 按根目录 [PHASE2_UPGRADE_PLAN.md](PHASE2_UPGRADE_PLAN.md) 推进。业主已确认即梦只做私有 OSS 方案，取消海外直连试验。成都私有桶、生命周期和 RAM 策略已创建，[配置与实测记录](docs/deployments/jimeng-oss-chengdu.md)。即梦执行器仍需独立成都运行环境、角色授权及联调。国内网关只转发生成参数和短期签名链接。
+Phase 2 按根目录 [PHASE2_UPGRADE_PLAN.md](PHASE2_UPGRADE_PLAN.md) 推进。业主确认即梦复用成都 ECS，采用私有 OSS 方案，取消海外直连试验。成都私有桶、生命周期和专用 RAM 角色已配置，[配置与实测记录](docs/deployments/jimeng-oss-chengdu.md)。国内网关进程只转发生成参数和短期签名链接。
 
 - **第二波免安装版：** 5090 `D:\cdr-prepress-phase2\portable-wave2\cdr-desktop-companion.exe`，配套新版边车、Xray 和 ICC。两端 Release 构建通过。待登录新版，验证四张挑图及高清、透明、洗图从生产生图到 UI 确认置入的完整流程。旧版 `portable-resize` 已验证自由拖动、重开恢复位置、折叠/展开、拉宽到约 930 逻辑像素及吸附调色板避让。
 - **第二波 5090 实测（合成图）：** 2020 使用同一边车读取 400×300 位图，17° 旋转下选区近 1:1，源图正确为 4:3、90 dpi。普通位图及 PowerClip 内位图原位换成 800×600 CMYK，错文档请求被拒。单色/彩色 PowerTRACE 得 1/2 条闭合原生曲线，透明图 +2 mm 刀线 57 节点。五项均一次撤销。五份 `fixtures\phase2-*-v14.cdr` 的 `content/riffData.cdr` 均为 CDRE；X4 14.0.0.701 实开核验 17°/19°、CMYK、PowerClip、闭合曲线、Alpha、0.0762 mm `CutContour` 专色。证据在 `D:\cdr-prepress-phase2\logs\CDR-Phase2-BridgeSmoke-c9794b39ecb64425820558905dbf5fe7.log` 和 `CDR-Phase2-X4-02c9ec31169041ad8432846f9d7cb000.log`。2020 位图参考用 `Bitmap.SaveAs`，`SetImageData` 的空 Alpha 要传 `DispatchWrapper(null)`。非位图参考导出尚未通过 2020 COM 验证。
@@ -134,7 +134,7 @@ Phase 2 按根目录 [PHASE2_UPGRADE_PLAN.md](PHASE2_UPGRADE_PLAN.md) 推进。�
 ## 6. 六大铁律（红线，详见 SPEC.md §2）
 
 1. **客户端代理零落盘、零系统代理入侵**：xray 配置经内存 stdin 管道注入（`xray run -config stdin:`），硬盘严禁出现明文节点配置；不改 Windows 系统代理注册表、不装 TUN；本地代理仅监听 `127.0.0.1` 随机端口 + 每次启动随机一次性 32 位 SOCKS5 账密（仅内存）。
-2. **国内网关机零图片字节**：只下发 <2KB `AES-256-GCM` 加密订阅，及转发即梦参数和短期私有 OSS 链接。独立即梦执行环境与桶同地域，门店直连 OSS 取图。**海外机零像素解码**：256KB 分块写 `/tmp/cdr_cache`、HTTP Range、30 分钟清理，严禁 Pillow/OpenCV。
+2. **国内 ECS 禁止公网分发图片**：网关进程下发 <2KB `AES-256-GCM` 加密订阅，转发即梦参数和短期私有 OSS 链接。同机隔离任务允许临时下载、仅经同地域内网上传 OSS，完成或失败立即清理。门店直连 OSS 取图。**海外机零像素解码**：256KB 分块写 `/tmp/cdr_cache`、HTTP Range、30 分钟清理，严禁 Pillow/OpenCV。
 3. **海外路由硬锁**：门店专用账号流量强制回环重定向至海外机 `127.0.0.1:8000`，逆向提取节点也只能访问该回环。
 4. **印前重计算 100% 在店员 Windows 本地**：OCR、ICC 转 CMYK、K100 提纯、刀线拟合、拆层融合。
 5. **CDR 原生对象 + 单步撤销**：只写标准 CMYK/RGBA 位图、美工字、闭合贝塞尔、PowerClip；每次写入包在 `BeginCommandGroup`/`EndCommandGroup`，一次 `Ctrl+Z` 干净撤回。

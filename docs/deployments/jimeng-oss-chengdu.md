@@ -11,7 +11,7 @@
 
 ## 2026-12-13 复测与发布 `e12eeff`
 
-业主首选复用现有成都服务器，不增加计算资源，门店从 OSS 直拉。现行 `AGENTS.md` 与 `SPEC.md` §2 仍要求国内网关机零图片字节。`dreamina-canvas 1.5.2` 只能下载到运行 CLI 的机器，不能指定 OSS 作为交付目的地。同机处理图片未启用，网络测试只交换元数据。
+业主首选复用现有成都服务器，不增加计算资源，门店从 OSS 直拉。当时的限制要求国内网关机零图片字节，后续已按业主要求调整（见末节）。`dreamina-canvas 1.5.2` 只能下载到运行 CLI 的机器，不能指定 OSS 作为交付目的地。此阶段网络测试只交换元数据。
 
 ### 内网
 
@@ -50,4 +50,19 @@
 - `/etc/systemd/system/cdr-oss-imds-replies.service` 依赖上述早期规则，在 `tailscaled` 后仅接收已建立的元数据回包。`cdr-oss-internal.service` 同样在 `tailscaled` 后接收 OSS 回包。两者跟随 `tailscaled` 服务重启重建规则。部署源位于 `gateway-cn/deploy/`。`systemd-analyze verify`、回包单元单独重启及重启后真实 STS、写入、负权限测试通过；未重启主机或 Tailscale。公网订阅 200/421 B。
 - 回滚顺序：先停用依赖角色的任务，控制台从实例收回该专用角色并确认；再 `systemctl disable --now cdr-oss-imds-replies.service cdr-oss-imds.service`。早期服务停止刻意保留拒绝规则，确认角色已解绑后才可 `nft delete table inet cdr_oss_imds`。如需撤回 OSS 内网回包，使用上文独立回滚步骤。不得清空全机规则或在角色仍在用时移除用户隔离。
 
-剩余：原任务的 CLI 下载与 OSS 上传需在符合 `AGENTS.md`、`SPEC.md` 的执行环境完成，届时使用原提交 ID 续交付，验证断连回滚和客户端 UI。当前网关机未接收图片字节；存储授权通过不等于生图入口已上线。
+## 2026-12-13 · 真实四张原图从即梦交付到 5090 和 Mac
+
+业主确认保护的是 ECS 公网出网带宽。`SPEC.md` §2 允许同机临时下载并仅经同地域内网上传，禁止 ECS 公网分发图片。此轮使用受保护记录中的原提交 ID，未新建生图节点。
+
+- 一次性运维任务在 `/run` 的两个私有目录分别执行 CLI 和 OSS 操作。启动器在子进程中清空附加组并降权，`gateway-cn` 身份只执行原任务 `operation wait` 及四次 `resource download`，逐张校验后解除文件名绑定，通过私有 Unix 套接字传只读文件描述符。`cdr-oss-check` 身份经临时适配器调用 `aa4d92e` 的 `storage_preflight` 和 `deliver`，重新核验后逐张上传、删除。OSS 进程只允许连接 IMDS 和已核实的内网地址，实际连接 `100.100.100.200:80`、`100.115.155.17:443`。两进程正常退出，临时目录已清空，存量服务 PID 稳定。
+- 交付批次 `d843526e-cbe2-4451-a339-12ced99732ea`。四张实际均为 RGB PNG、2560×1440，合计 14,221,417 字节。下载回执、文件头、容器和本地解码一致；`resource get` 的 `jpeg` 字段不准确。OSS 内网 HEAD 确认 AES256。签名经网关校验函数验证，由运维管道只传元数据，未走公网生成接口。
+- Windows 复用 V4.2 下载模块，以 `D:\playground\chutumao-oss-check-v1\target\debug\check-live.exe` 接受每张独立摘要。匿名 GET 403，签名篡改映射 410，四次有效 GET 均 200，临时目录零残留。Mac 从 OSS 独立取回原图。两端与即梦下载回执的 SHA-256 逐张相符：
+
+| 文件 | 字节 | SHA-256 |
+|---|---:|---|
+| 1.png | 2730889 | `9d989a69ea0820dbf9425e66685fec25ec1dbb0deb7b1ff6051154f45d7f5def` |
+| 2.png | 5020889 | `24f7eca3ffcb8ec1a234cf6403995bdd98d36562becf86757a0e63c2ad1d9a58` |
+| 3.png | 2346187 | `8f3390929cb91110f8467045bd42c838aceec4fd3f55fe2656e335bdca8ee525` |
+| 4.png | 4123452 | `348c53309dfefd987545c8262b0084705ffe8a55e5829cbaf42c118de883f912` |
+
+本批 OSS 副本已批量删除，逐个授权 HEAD 均为 404。原画布保留。常驻跨用户交接、断连回滚、正式 UI 选图和 CDR 置入尚待验收；公网即梦入口继续关闭。

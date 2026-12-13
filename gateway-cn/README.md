@@ -4,7 +4,7 @@
 
 ## 部署
 
-国内网关使用 Python 3.12+。本机 CLI 只用于积分查询。`dreamina-canvas` 1.5.2 的生成、下载由独立执行环境承担。
+国内网关使用 Python 3.12+。网关进程只调用 CLI 查询积分。`dreamina-canvas` 1.5.2 的生成、下载由同地域隔离任务承担，可与网关共用成都 ECS。
 
 ```sh
 cd gateway-cn

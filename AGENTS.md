@@ -7,7 +7,7 @@
 
 ## 必须遵守的红线
 
-- **六大铁律**（SPEC.md §2）是架构红线，任何改动不得违背：① 客户端代理零落盘/零系统代理入侵；② 国内机零图片字节、海外机零像素解码（256KB 分块写 `/tmp/cdr_cache` + HTTP Range + 30 分钟清理，严禁 Pillow/OpenCV）；③ 海外路由硬锁门店账号回环 `127.0.0.1:8000`；④ 印前计算 100% 在店员 Windows 本地；⑤ CDR 原生对象 + `BeginCommandGroup`/`EndCommandGroup` 单步撤销；⑥ 第三方凭证 100% 服务端驻留。
+- **六大铁律**（SPEC.md §2）是架构红线，任何改动不得违背：① 客户端代理零落盘/零系统代理入侵；② 海外机零像素解码（256KB 分块写 `/tmp/cdr_cache` + HTTP Range + 30 分钟清理，严禁 Pillow/OpenCV）；③ 海外路由硬锁门店账号回环 `127.0.0.1:8000`；④ 印前计算 100% 在店员 Windows 本地；⑤ CDR 原生对象 + `BeginCommandGroup`/`EndCommandGroup` 单步撤销；⑥ 第三方凭证 100% 服务端驻留。
 - **明文密钥/口令严禁写入将进 git 的文件**。只存服务器受保护配置（见 HANDOFF.md §1.3），密钥值仅以结构化总结转交业主。
 - **客户端网关 URL 必须可配置**（编译期 `CDR_BOOTSTRAP_URL` 注入），严禁硬编码——支撑日后从 `gw.birdiecut.cn` 换回 `gw.hongtaozhouji.com`。
 - **服务器改动前**：复测内存（海外机门槛 250 MiB）、避让存量服务（国内 Caddy/hongtao-mini/frps/RustDesk/tailscaled/sshd；海外 x-ui/sub-hub 严禁触碰）、Caddy 只追加站点块且先 `validate` 再 `reload`。

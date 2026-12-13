@@ -1,4 +1,4 @@
-"""Run on a separate China-region host; the domestic gateway never receives images."""
+"""Deliver images over regional OSS intranet; the gateway process handles metadata only."""
 
 import asyncio
 import hashlib
