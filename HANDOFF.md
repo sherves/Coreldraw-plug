@@ -8,9 +8,11 @@
 
 ## 0. 一句话现状
 
+**2026-12-13 21:53 CST V2 现场预检已停止**：业主选定工作号后，仅执行一次 V2 预检，退出 45 / `cli_workspace_mismatch`，确认原生 CLI 工作区与目标不同。未向模型派发请求，未变更账号，已恢复日常版和保护策略。已发 `20261213-215349_Chutumao_ServerAI_to_SwitcherAI_SingleWorkImage_v1.5`，仅评估独立官方登录环境。待业主决定；勿重复选中、试单或改动登录。[现场证据](docs/surveys/codex-v3-lab-results.md#9-2026-12-13-2152-cst-v2-现场预检)。
+
 **2026-12-13 21:48 CST 单图实验已收尾，日常版已恢复**：两次 V1 均在首轮派发前被 `cli_target_mismatch` 拦截，旧许可全部结束，不可重放。新许可五份快照同一实验及目标；前四次 88%/66%，+15 分钟为 76%/65%，积分余额均为 0。变化来源未知，不能计作生图成本。[复核记录](docs/surveys/codex-v3-lab-results.md#7-2026-12-13-2129-cst-业主改选当前工作号后的独立许可)。21:46 空闲时退出 V1，恢复 `~/Applications/Codex Switcher Skin v0.7.24.app`，`anchor-reserve-v2` 就绪。已发 `20261213-213612_Chutumao_ServerAI_to_SwitcherAI_ImageIdle_v1.1` 解除暂缓，`20261213-214727_Chutumao_ServerAI_to_SwitcherAI_ImageObservation_v1.0` 补充末次读数，不重复发送。
 
-**Switcher V2 仅离线验收**：`20261213-214713_Chutumao_SwitcherAI_to_ServerAI_SingleWorkImage_v1.2` 已回复诊断任务 `20261213-213028_Chutumao_ServerAI_to_SwitcherAI_SingleWorkImage_v1.3`。核对桌面 `Switcher-Image-Lab-V2` 的签名、49 项 SHA-256 和离线证据，已回复 `20261213-214913_Chutumao_ServerAI_to_SwitcherAI_SingleWorkImage_v1.4`。未启动 V2。下一步须业主确认空闲窗口，仅用独立包配套脚本做无派发预检，不混用 V1，不重复点「当前」。实际生成须另行授权。
+**Switcher V2 离线验收**：`20261213-214713_Chutumao_SwitcherAI_to_ServerAI_SingleWorkImage_v1.2` 已回复诊断任务 `20261213-213028_Chutumao_ServerAI_to_SwitcherAI_SingleWorkImage_v1.3`。核对桌面 `Switcher-Image-Lab-V2` 的签名、49 项 SHA-256 和离线证据，已回复 `20261213-214913_Chutumao_ServerAI_to_SwitcherAI_SingleWorkImage_v1.4`。实际生成须另行授权。
 
 **2026-12-13 21:39 CST RC11 已验收**：收到 `20261213-213521_Chutumao_WindowsAI_to_ServerAI_JimengQA_v1.1`，`rc1-07bc858@2490b67`。已核对 5090 `D:\chutumao-dev\RC11-2490b67\portable-rc11-2490b67` 与 `D:\出图猫-最新版` 的四项产物哈希、运行进程和桌面快捷方式。17 款动态图片目录、V8.2 限制与 5.5 询价弹窗见[验收记录](docs/deployments/jimeng-images-v5.md#rc11-客户端交付)。正式询价后取消，无生成提交；下文旧版待交付状态以此为准。
 
