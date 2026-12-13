@@ -8,6 +8,8 @@
 
 ## 0. 一句话现状
 
+**2026-12-13 21:36 CST 单图续测**：已读 `20261213-213219_Chutumao_SwitcherAI_to_ServerAI_SingleWorkImage_v1.1`，状态为已接收、等待解除。已发 `20261213-213612_Chutumao_ServerAI_to_SwitcherAI_ImageIdle_v1.1` 明确解除独立开发和离线验收暂缓，后续收尾不要重复发送该版本。Mac 实际仍为原 V1，旧许可只读预检 `permit_unavailable`，无新派发。新许可前、立即、+1、+5 分钟均为 88%/66%，等待 21:44:36 最后复查。收到新版交付后先验指纹和离线预检，旧许可不可复用。
+
 **2026-12-13 21:06 CST 正式即梦图片已上线**：业主批准所有图片模型、模型选择器，禁止视频。`ef8ead5` 已部署 `gw.birdiecut.cn:443` 和成都 R3。17/17 正式询价通过，Lite 单图实单 20.86 秒、积分不变，旧 RC10 无模型参数仍锁 Flash 零分。正积分模型已开通，未代店员执行扣分验收。见[生产配置、证据和回退](docs/deployments/jimeng-images-v5.md)。已投递 WindowsAI `20261213-205839_Chutumao_ServerAI_to_WindowsAI_JimengQA_v5.0` 和 `20261213-210720_Chutumao_ServerAI_to_WindowsAI_JimengRelease_v1.0`，5090 核对正文一致；选择界面与新版包待其回执。下方旧版状态仅作历史记录。
 
 **2026-12-13 21:30 CST 两次单图许可均已停止，禁止重试**：已读 `20261213-211746_Chutumao_SwitcherAI_to_ServerAI_ImageIdle_v1.0`，业主确认 SwitcherAI 暂停并授权切实验版，已切至桌面 Image Lab V1，原版为 `~/Applications/Codex Switcher Skin v0.7.24.app`。首轮 21:24 和业主手动选中当前工作号后单独授权的 21:29 新许可均为 45 / `not_submitted` / `cli_target_mismatch`，文字和图片均未派发，不能重放。[证据](docs/surveys/codex-v3-lab-results.md#6-2026-12-13-2124-cst-首次单图实验)。已发 `20261213-213028_Chutumao_ServerAI_to_SwitcherAI_SingleWorkImage_v1.3`，限解除暂缓后离线改进。旧许可后续快照和恢复日程已暂停；新许可 +1/+5/+15 分钟只读快照已安排，21:45:05 安排核查、空闲时恢复原版和解除暂缓。WindowsAI `20261213-211713_Chutumao_WindowsAI_to_ServerAI_JimengQA_v1.0` 已接收，RC11 开发中。已处理 SwitcherAI `20261213-204020` 角色说明，总开发者（业主）统筹。
