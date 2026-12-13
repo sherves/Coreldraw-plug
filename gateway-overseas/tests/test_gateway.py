@@ -23,6 +23,7 @@ def setup(tmp_path, upstream=None, **overrides):
         "cache_dir": tmp_path,
         "shop_tokens": ["staff-one", "staff-two"],
         "gemini_api_key": "mock-provider-secret",
+        "codex_proxy_bearer": "mock-bridge-secret",
         **overrides,
     }
     transport = httpx.MockTransport(upstream) if upstream is not None else None
@@ -42,6 +43,32 @@ def gemini_image(data):
             {"inlineData": {"data": base64.b64encode(data).decode(), "mimeType": "image/png"}},
         ]}}],
     })
+
+
+def test_disabled_channel_cannot_send_or_implicitly_fall_back(tmp_path):
+    def forbidden(_request):
+        pytest.fail("disabled channel must not contact either upstream")
+
+    with setup(tmp_path, forbidden, codex_proxy_bearer=None) as client:
+        response = client.get("/api/v1/capabilities", headers=TOKEN)
+        assert response.headers["cache-control"] == "no-store"
+        assert response.json()["codex"]["enabled"] is False
+        assert response.json()["nanobanana"]["enabled"] is True
+        result = client.post("/api/v1/generate", headers=TOKEN, json={"channel": "codex", "prompt": "test"})
+        assert result.status_code == 503 and result.headers["x-cdr-submission"] == "not-submitted"
+
+
+def test_upstream_busy_does_not_signal_safe_resubmission(tmp_path):
+    calls = []
+
+    def upstream(request):
+        calls.append(request.url.host)
+        return httpx.Response(429)
+
+    with setup(tmp_path, upstream) as client:
+        result = client.post("/api/v1/generate", headers=TOKEN, json={"channel": "codex", "prompt": "test"})
+        assert result.status_code == 503 and "x-cdr-submission" not in result.headers
+        assert calls == ["127.0.0.1"]
 
 
 def test_shop_token_auth_and_live_revocation(tmp_path):
@@ -355,6 +382,7 @@ async def test_disconnect_cancels_provider_and_discards_first_candidate(tmp_path
             provider_cancelled.set()
 
     app = create_app(Settings(cache_dir=tmp_path, shop_tokens=["staff-one"], gemini_api_key="mock",
+                              codex_proxy_bearer="mock-bridge-secret",
                               codex_min_interval_seconds=1), transport=httpx.MockTransport(upstream))
     body = json.dumps({"channel": channel, "prompt": "art", "n": 4}).encode()
     messages = []

@@ -9,12 +9,12 @@ from fastapi.testclient import TestClient
 
 from app.dreamina_oss import MAX_METADATA_BYTES, DreaminaOssConfig
 from app.main import create_app
-from test_api import bearer, configured_gateway
+from test_api import ADMIN_PASSWORD, bearer, configured_gateway
 
 ROUTE = "/api/v1/jimeng/generate"
 EXECUTOR_URL = "https://executor.example.invalid/v1/generate"
 OSS_HOST = "fixtures.oss-cn-example.aliyuncs.com"
-EXECUTOR_TOKEN = "mock-executor-token"
+EXECUTOR_TOKEN = "mock-executor-token-for-offline-tests"
 
 
 def signed_link(index=1, *, ttl=600, signed_at=None):
@@ -63,6 +63,7 @@ def test_oss_response_contract_staff_auth_and_default_count(oss_gateway):
     client, auth = oss_gateway(upstream)
     with client:
         job = {"prompt": "门头底纹", "aspect_ratio": "16:9"}
+        assert client.get("/api/v1/capabilities", headers=auth).json()["jimeng"]["enabled"]
         assert client.post(ROUTE, json=job).status_code == 401
         for invalid in (0, 3, 5, True, "2", 2.0, None):
             assert client.post(ROUTE, headers=auth, json={**job, "n": invalid}).status_code == 422
@@ -77,6 +78,34 @@ def test_oss_response_contract_staff_auth_and_default_count(oss_gateway):
             assert response.json()["reference_face_detected"] is False
             assert len(response.json()["image_urls"]) == (count or 1)
     assert calls == [1, 1, 2, 4]
+
+
+def test_revocation_after_acceptance_withholds_links_without_reporting_preflight_rejection(oss_gateway):
+    import threading
+
+    submitted, finish = threading.Event(), threading.Event()
+
+    async def upstream(_request):
+        submitted.set()
+        assert await asyncio.to_thread(finish.wait, 5)
+        return httpx.Response(200, json={"image_urls": [signed_link()]})
+
+    client, auth = oss_gateway(upstream)
+    with client:
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(1) as pool:
+            job = pool.submit(client.post, ROUTE, headers=auth, json={"prompt": "art"})
+            try:
+                assert submitted.wait(5)
+                result = client.put("/api/v1/admin/staff-tokens", headers=bearer(ADMIN_PASSWORD),
+                                    json={"staff_token_sha256": []})
+                assert result.status_code == 204
+            finally:
+                finish.set()
+            response = job.result()
+        assert response.status_code == 403 and "image_urls" not in response.text
+        assert "x-cdr-submission" not in response.headers
+        assert client.get("/api/v1/capabilities", headers=auth).status_code == 401
 
 
 def test_enabled_oss_without_service_bearer_fails_closed(oss_gateway, monkeypatch):
@@ -109,6 +138,7 @@ def test_invalid_executor_destination_is_rejected(oss_gateway, destination):
     lambda link: link.replace(OSS_HOST, "foo@" + OSS_HOST),
     lambda link: link.replace(OSS_HOST, OSS_HOST + ":8443"),
     lambda link: link.replace("/jobs/", "/%2f../"),
+    lambda link: link.replace("/jobs/", "/unrelated/"),
     lambda link: link + "#fragment",
     lambda link: link + "&x-oss-expires=600",
     lambda link: link.split("?")[0],

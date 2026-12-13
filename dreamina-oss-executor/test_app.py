@@ -48,7 +48,8 @@ class Storage:
 @pytest.fixture
 def executor(monkeypatch):
     config = app.Settings(Path("/dev/null"), "offline", "fixture", "test-model",
-                          "fixture-bucket", "cn-hangzhou", 10, TOKEN)
+                          "fixture-bucket", "cn-hangzhou", 10, TOKEN,
+                          app.oss.credentials.StaticCredentialsProvider("synthetic-id", "synthetic-secret"))
     storage = Storage()
     submission = {}
     paths = []
@@ -72,11 +73,35 @@ def executor(monkeypatch):
     original_client = app.Settings.oss_client
     monkeypatch.setattr(app, "cli_json", cli)
     monkeypatch.setattr(app.Settings, "from_environment", lambda: config)
-    monkeypatch.setattr(app.oss.credentials, "EnvironmentVariableCredentialsProvider",
-                        lambda: app.oss.credentials.StaticCredentialsProvider("synthetic-id", "synthetic-secret"))
     monkeypatch.setattr(app.Settings, "oss_client",
                         lambda settings, internal: storage if internal else original_client(settings, internal))
     return config, storage, paths
+
+
+def test_role_session_refresh_and_fail_before_billable_call(monkeypatch):
+    from time import time
+
+    role = app.RoleCredentials("chutumao-jobs")
+    assert role.provider.disable_imds_v1
+    responses = iter([3600, 30, 3600])
+
+    def session():
+        return SimpleNamespace(access_key_id="fake", access_key_secret="test", security_token="sts-test",
+                               expiration=int(time()) + next(responses))
+
+    monkeypatch.setattr(role.provider, "get_credentials", session)
+    initial = role.get_credentials()
+    assert role.get_credentials() is initial
+    initial.expiration = datetime.now(timezone.utc) + timedelta(minutes=10)
+    monkeypatch.setattr(app, "cli_json", lambda *_: pytest.fail("must not launch generation"))
+    config = app.Settings(Path("/dev/null"), "offline", "fixture", "test-model",
+                          "fixture-bucket", "cn-chengdu", 10, TOKEN, role)
+    with pytest.raises(RuntimeError, match="lifetime"):
+        app.generate(config, app.Job(**JOB))
+    link = config.oss_client(False).presign(app.oss.GetObjectRequest(
+        bucket=config.bucket, key="jobs/sample/1.png"), expires=timedelta(minutes=10)).url
+    assert parse_qs(urlsplit(link).query)["x-oss-security-token"] == ["sts-test"]
+    assert role.get_credentials() is not initial
 
 
 async def post(application, body=JOB, disconnected=None):
@@ -259,7 +284,8 @@ def test_cli_cancellation_reaps_local_process(tmp_path):
     pid_file = tmp_path / "pid"
     cli.write_text(f"#!/bin/sh\nprintf '%s' \"$$\" > '{pid_file}'\nexec /bin/sleep 30\n")
     cli.chmod(0o700)
-    config = app.Settings(cli, "offline", "fixture", "test-model", "fixture-bucket", "cn-hangzhou", 10, TOKEN)
+    config = app.Settings(cli, "offline", "fixture", "test-model", "fixture-bucket", "cn-hangzhou", 10, TOKEN,
+                          app.oss.credentials.StaticCredentialsProvider("synthetic-id", "synthetic-secret"))
     run = app.JobRun(config)
 
     async def verify():

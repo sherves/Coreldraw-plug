@@ -15,10 +15,12 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from threading import Event
+from threading import Event, Lock
 from uuid import UUID, uuid4
 
 import alibabacloud_oss_v2 as oss
+from alibabacloud_credentials.models import Config as RoleConfig
+from alibabacloud_credentials.providers import EcsRamRoleCredentialProvider
 from fastapi import FastAPI, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from starlette.requests import ClientDisconnect
@@ -47,6 +49,42 @@ class Job(BaseModel):
     n: int = Field(default=1, strict=True)
 
 
+class RoleCredentials(oss.credentials.CredentialsProvider):
+    """Share one expiring IMDSv2 session across uploads, signing and cleanup."""
+
+    def __init__(self, name: str):
+        if not re.fullmatch(r"[a-zA-Z0-9-]{1,64}", name):
+            raise RuntimeError("Invalid OSS ECS role name")
+        self.provider = EcsRamRoleCredentialProvider(config=RoleConfig(
+            role_name=name, enable_imds_v2=True, disable_imds_v1=True,
+            connect_timeout=2000, timeout=3000,
+        ))
+        self.lock = Lock()
+        self.session = None
+
+    def get_credentials(self):
+        with self.lock:
+            # A job may run for 210s before signing its last 600s link.
+            minimum = time.time() + JOB_TIMEOUT + 600 + 60
+            if self.session is None or self.session.expiration.timestamp() <= minimum:
+                value = self.provider.get_credentials()
+                if not (value.access_key_id and value.access_key_secret and value.security_token
+                        and value.expiration > minimum):
+                    raise RuntimeError("Insufficient OSS role session lifetime")
+                self.session = oss.credentials.Credentials(
+                    value.access_key_id, value.access_key_secret, value.security_token,
+                    datetime.fromtimestamp(value.expiration, timezone.utc),
+                )
+            return self.session
+
+
+def storage_credentials():
+    role = os.environ.get("OSS_ECS_ROLE_NAME")
+    if role is not None:
+        return RoleCredentials(role)
+    return oss.credentials.EnvironmentVariableCredentialsProvider()
+
+
 @dataclass(frozen=True)
 class Settings:
     cli: Path
@@ -57,6 +95,7 @@ class Settings:
     region: str
     credit_ceiling: int
     token: bytes = field(repr=False)
+    credentials: oss.credentials.CredentialsProvider = field(default_factory=storage_credentials, repr=False)
 
     @classmethod
     def from_environment(cls):
@@ -81,7 +120,7 @@ class Settings:
         config = oss.config.load_default()
         config.region = self.region
         config.endpoint = f"https://oss-{self.region}{'-internal' if internal else ''}.aliyuncs.com"
-        config.credentials_provider = oss.credentials.EnvironmentVariableCredentialsProvider()
+        config.credentials_provider = self.credentials
         config.connect_timeout = 5
         config.readwrite_timeout = 15
         config.retry_max_attempts = 1
@@ -189,6 +228,10 @@ def check_image(path: Path, result: dict, resource: str) -> tuple[str, str]:
 
 def generate(config: Settings, job: Job, run: JobRun | None = None) -> list[str]:
     run = run if run is not None else JobRun(config)
+    # Do not spend credits when the role is unbound or the service has no keys.
+    run.remaining()
+    if not config.credentials.get_credentials().has_keys():
+        raise RuntimeError("OSS credentials unavailable")
     submit_id = str(uuid4())
     project = ["--project-id", config.project]
     submission = cli_json(config, [

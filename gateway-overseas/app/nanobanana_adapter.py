@@ -83,6 +83,14 @@ class NanoBananaAdapter:
         self.cache = cache
         self._generation_slot = asyncio.Semaphore(settings.gemini_max_concurrent)
 
+    @property
+    def enabled(self) -> bool:
+        try:
+            self._target()
+        except GatewayError:
+            return False
+        return True
+
     def _target(self) -> tuple[str, dict[str, str]]:
         model = self.settings.gemini_image_model
         if self.settings.gemini_mode == "api_key":

@@ -32,6 +32,11 @@ class CodexSubscriptionAdapter:
         self._generation_slot = asyncio.Semaphore(1)
         self._next_call_at = 0.0
 
+    @property
+    def enabled(self) -> bool:
+        token = self.settings.codex_proxy_bearer
+        return bool(token and token.get_secret_value().strip())
+
     async def generate(self, request: GenerateRequest) -> list[CacheEntry]:
         if request.operation != "generate" or request.source_cache_id:
             raise GatewayError(400, "Codex only supports text-to-image generation")
@@ -44,6 +49,8 @@ class CodexSubscriptionAdapter:
         size = CODEX_SIZES.get(request.aspect_ratio, "auto")
         if request.aspect_ratio and size == "auto":
             raise GatewayError(400, "Codex does not support the requested aspect ratio")
+        if not self.enabled:
+            raise GatewayError(503, "Codex bridge is disabled")
 
         try:
             async with self.cache.generation_batch() as entries:
@@ -84,7 +91,9 @@ class CodexSubscriptionAdapter:
 
     async def _generate(self, prompt: str, size: str, entries: list[CacheEntry]) -> None:
         token = self.settings.codex_proxy_bearer
-        headers = {"Authorization": f"Bearer {token.get_secret_value()}"} if token else {}
+        if not token:
+            raise GatewayError(503, "Codex bridge is disabled")
+        headers = {"Authorization": f"Bearer {token.get_secret_value()}"}
         payload = {
             "model": self.settings.codex_image_model,
             "prompt": prompt,

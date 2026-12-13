@@ -124,10 +124,10 @@ def create_app(
 
     @application.get("/api/v1/capabilities", dependencies=business)
     async def capabilities():
-        return {
-            "codex": codex_sub_adapter.CAPABILITIES,
-            "nanobanana": nanobanana_adapter.CAPABILITIES,
-        }
+        return JSONResponse({
+            "codex": {**codex_sub_adapter.CAPABILITIES, "enabled": application.state.codex.enabled},
+            "nanobanana": {**nanobanana_adapter.CAPABILITIES, "enabled": application.state.nanobanana.enabled},
+        }, headers={"Cache-Control": "no-store"})
 
     @application.post("/api/v1/source", dependencies=business, status_code=201)
     async def upload_source(request: Request):
@@ -164,6 +164,9 @@ def create_app(
             raise GatewayError(400, "A prompt is required for generation")
 
         adapter = request.app.state.codex if job.channel == "codex" else request.app.state.nanobanana
+        if not adapter.enabled:
+            return JSONResponse({"detail": "Generation channel is disabled"}, status_code=503,
+                                headers={"X-CDR-Submission": "not-submitted", "Cache-Control": "no-store"})
         async with request.app.state.cache.generation_batch() as entries:
             with anyio.CancelScope() as connection:
                 watcher = asyncio.create_task(cancel_on_disconnect(request, connection))

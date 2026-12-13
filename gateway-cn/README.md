@@ -1,10 +1,10 @@
 # gateway-cn 国内网关
 
-网关只处理订阅、任务提示词、积分和 URL 文本。门店在本机直连字节 CDN 或经配置的私有 OSS 桶下载即梦图片。参考图留在门店电脑。本机执行人脸检测后，客户端通过 `ref.has_face` 报告结果。含人脸或需要传参考图时，客户端可根据响应转到海外 Nano Banana 3。
+网关只处理订阅、任务提示词、积分和 URL 文本。门店直拉私有 OSS。需要参考图时只接受 `ref.has_face` 元数据，由客户端提示用户选择海外 Nano Banana 3。
 
 ## 部署
 
-国内网关使用 Python 3.12。传统 CDN 模式的 CLI 由专用系统用户运行，只获取文本元数据。`dreamina-canvas` 1.5.2 的下载流程由下文的独立执行环境承担。
+国内网关使用 Python 3.12+。本机 CLI 只用于积分查询。`dreamina-canvas` 1.5.2 的生成、下载由独立执行环境承担。
 
 ```sh
 cd gateway-cn
@@ -28,7 +28,7 @@ chmod 600 config.json
 ```
 
 - 将 `shop_uuid` 改为海外服务端强制回环路由的门店专用 UUID。订阅源可以是 `{"inline":"…"}` 或 `{"url":"https://…"}`。HTTPS 源主机名须逐个加入 `subscription_hosts`，且上游须提供 UTF-8 文本、YAML 或 JSON。网关拒绝重定向。订阅解析支持 VLESS URI 列表、Base64 编码 URI 列表和 Clash 的 `proxies` 条目。匹配的门店节点使用 VLESS + REALITY over TCP。
-- 在 `dreamina_executable` 配置可执行文件绝对路径。示例文本生图命令为 `dreamina text2image --prompt=… --ratio=1:1 --submit_poll=120`。在实际安装版本上核对参数和终端输出。可用 `dreamina_generate_args` 调整参数模板，其中 `{prompt}` 和 `{aspect_ratio}` 原样替换到单个参数内。选择只输出 CDN URL、禁用图片下载的模式。积分命令为 `dreamina user_credit`。
+- `dreamina_executable`、`dreamina_credit_args` 指定本地只读积分命令。历史 `dreamina_generate_args` 为配置兼容保留，生成请求不再使用它。积分可查并不代表独立执行器就绪。
 - 配置文件和所在目录须允许服务账号原子替换。管理操作只写入店员口令摘要及服务器配置。运行一个 Uvicorn 工作进程，使口令替换在更新成功后立即对全部请求生效。已发出的加密载荷可由原持有人解密。如需让已拿到的节点参数失效，在海外端轮换门店专用 UUID，再更新本机的对应配置。
 
 ```sh
@@ -75,7 +75,8 @@ server {
 | 路由 | 权限 | 请求与响应 |
 | --- | --- | --- |
 | `GET /api/v1/bootstrap` | 店员 | `200 {"payload":"…"}`。编码载荷和整个 JSON 响应均严格小于 2,000 字节。 |
-| `POST /api/v1/jimeng/generate` | 店员 | `{"prompt":"红金促销底纹","aspect_ratio":"16:9","n":4}`。`n` 为可选整数，只接受 `1`、`2`、`4`，默认 `1`。成功返回 `image_urls` 和 `reference_face_detected: false`。OSS 回包另含 `image_origin: "oss"`。CDN 保留原回包，省略 `n` 时保留旧版链接列表。支持多张的 CDN 命令需要配置 `{n}` 参数模板。传入 `ref` 时返回 `422` 和 `suggested_channel: "nano_banana_3"`，并按 `ref.has_face` 标记 `reference_face_detected`。参考图上传或内嵌会被拒绝。 |
+| `GET /api/v1/capabilities` | 店员 | `jimeng.enabled` 表示 OSS 转发配置和服务口令已就位，不做实时扣费探测。 |
+| `POST /api/v1/jimeng/generate` | 店员 | `{"prompt":"红金促销底纹","aspect_ratio":"16:9","n":4}`。`n` 可用 1、2、4，默认 1。成功返回 `image_urls`、`reference_face_detected: false`、`image_origin: "oss"`。传入 `ref` 返回 `422` 和 `suggested_channel: "nano_banana_3"`。未配置执行器或服务口令（32–512 个可见 ASCII）时返回 503 和 `X-CDR-Submission: not-submitted`。提交后店员被撤权返回 403，禁止自动重提。 |
 | `GET /api/v1/jimeng/credit` | 店员 | `200 {"remaining_credit":125}`。客户端可定期轮询。网关按 `credit_cache_seconds` 缓存最近一次成功结果，并合并同时到达的查询。 |
 | `PUT /api/v1/admin/subscription-source` | 管理员 | `{"url":"https://…"}` 或 `{"inline":"vless://…"}`。验证门店节点后原子写入配置并返回 `204`。 |
 | `PUT /api/v1/admin/staff-tokens` | 管理员 | `{"staff_token_sha256":["…","…"]}`。原子替换全部店员口令摘要。清空列表立即作废全部口令。成功返回 `204`。 |

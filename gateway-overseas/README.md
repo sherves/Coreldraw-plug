@@ -16,7 +16,7 @@
 {"channel":"nanobanana","operation":"upscale","source_cache_id":"0123456789abcdef0123456789abcdef","resolution":"8K","upscale_style":"redraw","prompt":"恢复纸张纹理"}
 ```
 
-成功响应沿用 `{"channel":"…","images":[{"cache_id":"…","download_url":"/api/v1/download/…","size":1234,"content_type":"image/png"}]}`，候选按生成顺序排列。`n` 默认为整数 `1`，普通生图可选 `2` 或 `4`。一组候选全部成功后才返回下载列表，中途失败或断开会清理本批产物。`GET /api/v1/capabilities` 可查询张数、操作和样式。
+成功响应沿用 `{"channel":"…","images":[{"cache_id":"…","download_url":"/api/v1/download/…","size":1234,"content_type":"image/png"}]}`，候选按生成顺序排列。`n` 默认为整数 `1`，普通生图可选 `2` 或 `4`。一组候选全部成功后才返回下载列表，中途失败或断开会清理本批产物。`GET /api/v1/capabilities` 可查询张数、操作和样式。各通道 `enabled` 表示已配置凭证，不保证上游实时可用。Codex 必须在桥接验收后才配置 `CODEX_PROXY_BEARER`。禁用通道提交返回 503 和 `X-CDR-Submission: not-submitted`，不会自动改走另一模型。其他 503 可能来自已提交的上游请求。
 
 `vector_cleanup` 仅走 Nano Banana，要求上传源图并指定 `monochrome` 或 `flat_color`，固定输出 2K。`upscale` 支持 4K 和 8K，缺省分辨率为 4K，默认 `upscale_style` 为 `preserve`。`redraw` 允许重绘材质。源图短边小于 2048 像素时，8K 超分先生成临时 2K 参考图，再转 8K，整条请求有 360 秒上限。
 

@@ -128,32 +128,27 @@ def test_jimeng_text_only_and_face_routing(configured_gateway):
         assert ref.status_code == 422
         assert ref.json()["reference_face_detected"] is has_face
         assert ref.json()["suggested_channel"] == "nano_banana_3"
-    result = client.post(
-        generate, headers=headers,
-        json={"prompt": "--flag ; echo {aspect_ratio}", "aspect_ratio": "16:9"},
-    )
-    assert result.status_code == 200
-    assert result.json() == {
-        "image_urls": ["https://p9-dreamina.byteimg.com/result.image?x=1"],
-        "reference_face_detected": False,
-    }
 
 
-def test_jimeng_cdn_multicandidate_template_preserves_response_shape(configured_gateway):
+def test_stale_local_generation_template_cannot_launch_cli(configured_gateway, monkeypatch):
+    from app.dreamina_service import DreaminaService
+
+    def forbidden(*args):
+        pytest.fail("the gateway must not submit local CLI generation jobs")
+
+    monkeypatch.setattr(DreaminaService, "generate", forbidden)
     client, path, tokens, config = configured_gateway
     generate = "/api/v1/jimeng/generate"
     headers = bearer(tokens[0])
-    job = {"prompt": "batch {n}", "n": 4}
-    assert client.post(generate, headers=headers, json=job).status_code == 400
+    assert client.get("/api/v1/capabilities").status_code == 401
+    assert not client.get("/api/v1/capabilities", headers=headers).json()["jimeng"]["enabled"]
     config["dreamina_generate_args"] = ["text2image", "--prompt={prompt}", "--ratio={aspect_ratio}", "--count={n}"]
     path.write_text(json.dumps(config))
-    with TestClient(create_app(path)) as cdn:
-        response = cdn.post(generate, headers=headers, json=job)
-        assert response.status_code == 200
-        assert response.json() == {
-            "image_urls": [f"https://p9-dreamina.byteimg.com/{i}.png" for i in range(4)],
-            "reference_face_detected": False,
-        }
+    with TestClient(create_app(path)) as restarted:
+        for count in (1, 2, 4):
+            response = restarted.post(generate, headers=headers, json={"prompt": "sample", "n": count})
+            assert response.status_code == 503
+            assert response.headers["X-CDR-Submission"] == "not-submitted"
 
 
 def test_upstream_validates_type_before_read_and_refuses_redirect():

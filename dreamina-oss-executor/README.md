@@ -5,7 +5,8 @@
 1. 安装 `dreamina-canvas` 1.5.2，在独立服务用户的 HOME 下完成 `--region cn --profile cdr-oss` 授权，选定专用画布。生产前确认模型可用画幅、报价、`--count 2/4` 与完成回执。
 2. 使用专用私有桶，开启阻止公共访问，保持版本控制关闭，给 `jobs/` 前缀配置 1 天删除生命周期。生成角色需要该前缀的 `oss:PutObject`、`oss:GetObject`、`oss:DeleteObject`，主动清理另需允许按 `jobs/` 列举对象的桶级 `oss:ListObjects`。优先向 SDK 注入短期 STS（含安全令牌）；长期 RAM 凭证仅配置在执行器的受保护服务环境。
 3. 设置 `DREAMINA_CLI`（绝对路径）、`DREAMINA_PROFILE`、`DREAMINA_PROJECT`（UUID）、`DREAMINA_MODEL`、`DREAMINA_CREDIT_CEILING`、`OSS_BUCKET`、`OSS_REGION`（如 `cn-hangzhou`）、`EXECUTOR_BEARER_FILE`（与网关共享的随机服务口令文件，至少 32 个 ASCII 字符）。SDK 读取 `OSS_ACCESS_KEY_ID`、`OSS_ACCESS_KEY_SECRET` 和可选 `OSS_SESSION_TOKEN`。服务账号独占 HOME，建议 `UMask=0077`，切勿将环境值写进仓库。
-4. 在本目录用 Python 3.12 安装依赖，启用单进程 `uvicorn app:create_app --factory --host 127.0.0.1 --port 18001 --workers 1 --no-access-log`；由可信 HTTPS 反向代理暴露固定 `/generate`，仅向 `gateway-cn` 开放。执行器生成预算为 210 秒，网关转发预算默认 260 秒，反代超时建议为 300 秒。两段反代都须把下游断开传到上游，生成 POST 禁止自动重试。
+4. 若使用独立 ECS，优先只设置 `OSS_ECS_ROLE_NAME` 为实例 RAM 角色名（不是策略名）。使用 IMDSv2，不降级到 v1 或环境密钥。上传、签名、清理共享进程内 STS，剩余有效期不足 870 秒时刷新；刷新失败在 CLI 计费调用前中止。需在正式生成前另验角色授权和桶访问。未设置该变量时沿用环境凭证，短期环境凭证须由部署方更新并重启。
+5. 在本目录用 Python 3.12 安装依赖，启用单进程 `uvicorn app:create_app --factory --host 127.0.0.1 --port 18001 --workers 1 --no-access-log`；由可信 HTTPS 反向代理暴露固定 `/generate`，仅向 `gateway-cn` 开放。执行器生成预算为 210 秒，网关转发预算默认 260 秒，反代超时建议为 300 秒。两段反代都须把下游断开传到上游，生成 POST 禁止自动重试。
 
 接口输入示例 `{"prompt":"红色促销背景","aspect_ratio":"16:9","n":4}`，输出 `{"image_urls":[...]}`。开放的画幅为 `1:1`、`4:3`、`3:4`、`16:9`、`9:16`、`3:2`、`2:3`、`21:9`，`8:1` 返回 `422`。上传前校验大小、SHA-256 和静态 PNG、JPEG、WebP 容器结构。上传使用内网域名，签名使用桶的公网域名、OSS V4、有效期 600 秒。生成结果不得记录签名链接。
 

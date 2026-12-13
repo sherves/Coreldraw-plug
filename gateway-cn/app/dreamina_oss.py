@@ -86,6 +86,8 @@ def _signed_object_key(value: str, download_host: str, now: datetime) -> str:
     signed_at = datetime.strptime(fields["x-oss-date"], "%Y%m%dT%H%M%SZ").replace(tzinfo=timezone.utc)
     if ttl > 600 or signed_at > now + timedelta(seconds=30) or signed_at + timedelta(seconds=ttl) <= now:
         raise ValueError("invalid OSS link lifetime")
+    if not parsed.path.startswith("/jobs/"):
+        raise ValueError("unexpected OSS object prefix")
     return parsed.path
 
 
@@ -102,7 +104,7 @@ class DreaminaOssService:
         self, config: DreaminaOssConfig, bearer: str | None, *, max_concurrent: int,
     ) -> None:
         self.config = config
-        self.bearer = bearer if bearer and re.fullmatch(r"[!-~]{1,512}", bearer) else None
+        self.bearer = bearer if bearer and re.fullmatch(r"[!-~]{32,512}", bearer) else None
         self.timeout = config.timeout_seconds
         self.slots = asyncio.Semaphore(max_concurrent)
 

@@ -9,7 +9,7 @@ import re
 import tempfile
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import Annotated, Literal, get_args
 from uuid import UUID
 
 import anyio
@@ -25,7 +25,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from .dreamina_oss import DreaminaOssBusy, DreaminaOssConfig, DreaminaOssRejected, DreaminaOssService
-from .dreamina_service import DreaminaError, DreaminaService, DreaminaTimeout, ReferenceFaceDetected
+from .dreamina_service import DreaminaError, DreaminaService, DreaminaTimeout
 from .sub_vault import (
     DEFAULT_ITERATIONS,
     MAX_ITERATIONS,
@@ -118,9 +118,12 @@ class Reference(InputModel):
     has_face: bool = Field(strict=True)
 
 
+AspectRatio = Literal["1:1", "4:3", "3:4", "16:9", "9:16", "3:2", "2:3", "21:9"]
+
+
 class GenerateRequest(InputModel):
     prompt: str = Field(min_length=1, max_length=2000, pattern=r"^[^\x00]+$")
-    aspect_ratio: Literal["1:1", "4:3", "3:4", "16:9", "9:16", "3:2", "2:3", "21:9"] = "1:1"
+    aspect_ratio: AspectRatio = "1:1"
     ref: Reference | None = None
     n: int = Field(1, strict=True)
 
@@ -360,49 +363,52 @@ def create_app(
             raise HTTPException(502, "subscription response exceeds the size limit")
         return response
 
+    @app.get("/api/v1/capabilities", dependencies=[Depends(staff)])
+    async def capabilities():
+        return {"jimeng": {
+            "enabled": oss is not None and oss.bearer is not None,
+            "operations": ["generate"], "generation_counts": [1, 2, 4],
+            "aspect_ratios": get_args(AspectRatio), "resolution": "2K", "image_origin": "oss",
+        }}
+
     @app.post("/api/v1/jimeng/generate")
     async def generate(request: GenerateRequest, connection: Request, token: str = Depends(staff)):
         if request.ref is not None:
             return _routing_hint(request.ref.has_face)
-        if oss is not None and oss.bearer is None:
-            raise HTTPException(503, "Dreamina executor credentials are unavailable")
-        if oss is None and request.n != 1 and not dreamina.supports_generation_count:
-            raise HTTPException(400, "Dreamina CDN mode does not support the requested image count")
+        # Never invoke the old local CLI generation template, even on a stale deployment config.
+        if oss is None or oss.bearer is None:
+            raise HTTPException(503, "Dreamina generation is disabled",
+                                headers={"X-CDR-Submission": "not-submitted"})
         try:
-            if oss is not None:
-                forwarded = asyncio.create_task(
-                    oss.generate(app.state.executor_client, request.prompt, request.aspect_ratio, request.n)
-                )
-                disconnected = asyncio.create_task(wait_for_disconnect(connection))
-                try:
-                    await asyncio.wait((forwarded, disconnected), return_when=asyncio.FIRST_COMPLETED)
-                    if disconnected.done():
-                        disconnected.result()
-                        raise HTTPException(499, "Client disconnected")
-                    links = forwarded.result()
-                finally:
-                    forwarded.cancel()
-                    disconnected.cancel()
-                    await asyncio.gather(forwarded, disconnected, return_exceptions=True)
-            else:
-                count = request.n if "n" in request.model_fields_set else None
-                links = await dreamina.generate(request.prompt, request.aspect_ratio, count)
-        except ReferenceFaceDetected:
-            require_current_staff(token)
-            return _routing_hint(True)
+            forwarded = asyncio.create_task(
+                oss.generate(app.state.executor_client, request.prompt, request.aspect_ratio, request.n)
+            )
+            disconnected = asyncio.create_task(wait_for_disconnect(connection))
+            try:
+                await asyncio.wait((forwarded, disconnected), return_when=asyncio.FIRST_COMPLETED)
+                if disconnected.done():
+                    disconnected.result()
+                    raise HTTPException(499, "Client disconnected")
+                links = forwarded.result()
+            finally:
+                forwarded.cancel()
+                disconnected.cancel()
+                await asyncio.gather(forwarded, disconnected, return_exceptions=True)
         except DreaminaOssBusy:
             raise HTTPException(429, "Dreamina executor is busy") from None
         except DreaminaOssRejected:
             raise HTTPException(422, "Dreamina executor rejected the request") from None
         except DreaminaTimeout:
-            raise HTTPException(504, "Dreamina generation timed out" if oss else "Dreamina CLI timed out") from None
+            raise HTTPException(504, "Dreamina generation timed out") from None
         except DreaminaError:
             raise HTTPException(502, "Dreamina generation unavailable") from None
-        require_current_staff(token)
-        response = {"image_urls": links, "reference_face_detected": False}
-        if oss is not None:
-            response["image_origin"] = "oss"
-        return response
+        # 401 means rejected before submission to the Windows client. Never imply that
+        # a completed job was free if the staff credential was revoked mid-flight.
+        try:
+            require_current_staff(token)
+        except HTTPException:
+            raise HTTPException(403, "Staff access revoked after submission") from None
+        return {"image_urls": links, "reference_face_detected": False, "image_origin": "oss"}
 
     @app.get("/api/v1/jimeng/credit")
     async def credit(token: str = Depends(staff)):
