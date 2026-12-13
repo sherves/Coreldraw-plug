@@ -111,7 +111,7 @@ class Settings:
             and re.fullmatch(r"cn-[a-z0-9]+(?:-[a-z0-9]+)*", config.region)
             and not config.region.endswith("-internal")
             and re.fullmatch(r"[!-~]{32,512}", config.token.decode("ascii"))
-            and config.credit_ceiling > 0
+            and config.credit_ceiling >= 0
         ):
             raise RuntimeError("Invalid executor configuration")
         return config
@@ -263,42 +263,64 @@ def storage_preflight(config: Settings, run: JobRun) -> oss.Client:
 
 def generate(config: Settings, job: Job, run: JobRun | None = None) -> list[str]:
     run = run if run is not None else JobRun(config)
-    upload = run.upload = storage_preflight(config, run)
-    signing = config.oss_client(internal=False)
+    run.upload = storage_preflight(config, run)
     submit_id = str(uuid4())
     project = ["--project-id", config.project]
+    # A lost response can be investigated by operation ID without recording the prompt or links.
+    LOGGER.info("Dreamina submission attempt id=%s count=%d", submit_id, job.n)
     submission = cli_json(config, [
         "node", "create", "image", *project, "--mode", "t2i", "--model", config.model,
         "--ratio", job.aspect_ratio, "--resolution", "2K", "--count", str(job.n),
         f"--prompt={job.prompt}", "--credit-ceiling", str(config.credit_ceiling),
         "--submit-id", submit_id, "--run",
     ], 35, run)
-    if submission.get("submission", {}).get("submitId") != submit_id:
+    receipt = submission.get("submission", {})
+    if receipt.get("submitId") != submit_id or receipt.get("state") != "accepted":
         raise RuntimeError("Dreamina did not confirm the requested task ID")
+    return deliver(config, submit_id, job.n, run)
+
+
+def deliver(config: Settings, submit_id: str, count: int, run: JobRun | None = None) -> list[str]:
+    """Wait for a known operation and publish it without ever executing a new generation."""
+    if str(UUID(submit_id)) != submit_id or type(count) is not int or count not in (1, 2, 4):
+        raise ValueError("Invalid Dreamina delivery reference")
+    if run is None:
+        run = JobRun(config)
+        run.upload = storage_preflight(config, run)
+    upload = run.upload
+    if upload is None or run.keys:
+        raise RuntimeError("Expected an unused, preflighted delivery")
+    project = ["--project-id", config.project]
     completed = cli_json(config, [
         "operation", "wait", submit_id, *project, "--timeout", "120s", "--interval", "5s",
     ], 125, run)
     resources = completed.get("resources", [])
-    if completed.get("operationRef") != submit_id or not isinstance(resources, list) or len(resources) != job.n:
-        raise RuntimeError("Dreamina did not return the requested number of candidates")
+    if (completed.get("operationRef") != submit_id or completed.get("state") != "succeeded"
+            or completed.get("submissionOutcome", "accepted") != "accepted"
+            or not isinstance(resources, list) or len(resources) != count):
+        raise RuntimeError("Dreamina operation incomplete")
+    if any(not isinstance(item, dict) or item.get("state") != "succeeded"
+           or item.get("sourceProjectId") not in (None, config.project) for item in resources):
+        raise RuntimeError("Invalid Dreamina source or unsuccessful candidate")
     ids = [resource["resourceId"] for resource in resources]
     if any(not isinstance(value, str) or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,159}", value) for value in ids):
         raise RuntimeError("Invalid Dreamina resource ID")
-    if len(set(ids)) != job.n:
+    if len(set(ids)) != count:
         raise RuntimeError("Duplicate Dreamina resource IDs")
 
     run.remaining()
+    signing = config.oss_client(internal=False)
+    # A failed recovery must never roll back objects still in use by an earlier delivery.
+    delivery_id = uuid4()
     try:
         with tempfile.TemporaryDirectory(prefix="cdr-jimeng-") as temp:
             for index, resource in enumerate(ids, 1):
-                if resources[index - 1].get("sourceProjectId") not in (None, config.project):
-                    raise RuntimeError("Unexpected Dreamina source canvas")
                 path = Path(temp) / f"{index}.image"
                 result = cli_json(config, ["resource", "download", resource, *project, "--output", str(path)],
                                   35, run)
                 run.remaining()
                 media, extension = check_image(path, result, resource)
-                key = f"{JOB_PREFIX}{submit_id}/{index}.{extension}"
+                key = f"{JOB_PREFIX}{delivery_id}/{index}.{extension}"
                 with path.open("rb") as image:
                     run.remaining()
                     # Record even an ambiguous PUT that stores the object before raising.

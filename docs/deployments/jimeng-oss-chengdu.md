@@ -26,4 +26,18 @@
 - 执行器新增每批提交前的 OSS 内网读写与删除预检；本机 22 项通过。模拟 HTTP 验证真实 SDK 列举、写、HEAD、批量删除的请求与回执；使用合成 STS 的 4 条 600 秒 V4 链接通过网关解析。尚未用真实 RAM 身份执行。执行器支持 `OSS_ECS_ROLE_NAME` 及 IMDSv2 自动续期，部署环境须能连通元数据服务。
 - 国内网关 67 项本机及目标机均通过，安装新版时可用 1228 MiB，检查无在途连接后原子交换 `release`，仅重启 `gateway-cn`，回滚目录 `/opt/gateway-cn/release-before-e12eeff`。公网鉴权 bootstrap 200/421 B、capabilities 200 且 `jimeng.enabled=false`；回环积分 200。Caddy 维护规则保留。`503` 加唯一的 `X-CDR-Submission: not-submitted` 表示此次未发单，其他异常不得自动重新购买。
 
-待验收：确定符合约束的执行位置后，只向专用角色绑定最小权限策略，实测限定前缀列举、越权拒绝、批量删除、600 秒 V4 签名、店员 Windows 直拉和断连回滚。确认积分预算后再做真实生成。
+## 2026-12-13 12:03 CST · 即梦四候选真实生成
+
+在原账号创建 `出图猫 · 生图联调` 专用画布，未切换用户当前画布。保留分组报价草稿供复核，均为 16:9、2K、无参考图，`node quote` 报价为该批最高积分：
+
+| 模型 | 1 张 | 2 张 | 4 张 |
+|---|---:|---:|---:|
+| Seedream 5.0 Flash | 0 | 0 | 0 |
+| Seedream 5.5 | 6 | 未询价 | 24 |
+| Seedream 5.0 Pro | 8 | 未询价 | 32 |
+
+仅对 Flash 四张执行过一次 `--credit-ceiling 0 --run`。提交前复查报价和 dry-run；服务端回执 `accepted`、`quote.maxCredits=0`，`operation wait` 与 `operation status` 均为 `succeeded`。四个资源 ID 不同，逐项 `resource get` 均为 2560×1440、`success`、`creditsAmount=0`，提交前后可用积分相同。报价随账号和时段变化，不保证永久免费。注意 `operation` 返回 `png`，`resource get` 返回 `jpeg`，正式交付以下载回执、文件签名和容器验证为准。
+
+原提交 ID 和画布 ID 保存在国内机 root 私有文件 `/etc/cdr/jimeng-flash-zero-check.json`，未保存图片或登录态到该文件。原图仅在即梦侧。执行器已支持显式零积分上限、逐资源状态核验和 `recover.py` 原单续交付；本地 29 项测试通过。待验收时优先复用上述原任务，无需为验证 OSS 重新下单。
+
+待验收：确定符合约束的执行位置后，只向专用角色绑定最小权限策略，实测限定前缀列举、越权拒绝、批量删除、600 秒 V4 签名、店员 Windows 直拉和断连回滚。未启用付费模型。

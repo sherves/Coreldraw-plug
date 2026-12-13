@@ -76,10 +76,12 @@ def executor(monkeypatch):
         if args[0] == "node":
             submission["id"] = args[args.index("--submit-id") + 1]
             submission["count"] = int(args[args.index("--count") + 1])
-            return {"submission": {"submitId": submission["id"]}}
+            return {"submission": {"submitId": submission["id"], "state": "accepted"}}
         if args[0] == "operation":
-            return {"operationRef": submission["id"], "resources": [
-                {"resourceId": f"resource-{index}"} for index in range(submission["count"])
+            return {"operationRef": submission["id"], "state": "succeeded", "submissionOutcome": "accepted",
+                    "resources": [
+                {"resourceId": f"resource-{index}", "state": "succeeded", "format": "jpeg"}
+                for index in range(submission["count"])
             ]}
         path = Path(args[args.index("--output") + 1])
         assert not any(previous.exists() for previous in paths)
@@ -93,6 +95,79 @@ def executor(monkeypatch):
     monkeypatch.setattr(app.Settings, "oss_client",
                         lambda settings, internal: storage if internal else original_client(settings, internal))
     return config, storage, paths
+
+
+def test_zero_credit_ceiling_is_valid_but_negative_is_not(monkeypatch, tmp_path):
+    token_file = tmp_path / "bearer"
+    token_file.write_bytes(TOKEN)
+    for key, value in {
+        "DREAMINA_CLI": "/bin/sh", "DREAMINA_PROJECT": str(app.uuid4()), "DREAMINA_MODEL": "test-model",
+        "DREAMINA_CREDIT_CEILING": "0", "OSS_BUCKET": "fixture-bucket", "OSS_REGION": "cn-chengdu",
+        "EXECUTOR_BEARER_FILE": str(token_file), "OSS_ECS_ROLE_NAME": "test-role",
+    }.items():
+        monkeypatch.setenv(key, value)
+    assert app.Settings.from_environment().credit_ceiling == 0
+    monkeypatch.setenv("DREAMINA_CREDIT_CEILING", "-1")
+    with pytest.raises(RuntimeError, match="Invalid executor"):
+        app.Settings.from_environment()
+
+
+def test_recovery_never_submits_again_or_damages_first_delivery(executor, monkeypatch):
+    from dataclasses import replace
+
+    config, storage, _ = executor
+    config = replace(config, credit_ceiling=0)
+    original = app.cli_json
+    attempts = []
+
+    def cli(settings, args, *rest):
+        if args[0] == "node":
+            assert args[args.index("--credit-ceiling") + 1] == "0"
+            attempts.append(args[args.index("--submit-id") + 1])
+        return original(settings, args, *rest)
+
+    monkeypatch.setattr(app, "cli_json", cli)
+    links = app.generate(config, app.Job(**JOB))
+    assert all(urlsplit(link).path.endswith(".png") for link in links)
+    first = storage.objects.copy()
+
+    def fail_after_upload():
+        raise OSError("ambiguous write")
+
+    storage.after_upload = fail_after_upload
+    with pytest.raises(OSError):
+        app.deliver(config, attempts[0], 4)
+    assert storage.objects == first
+    storage.after_upload = lambda: None
+    recovered = app.deliver(config, attempts[0], 4)
+    assert len(recovered) == 4 and len(storage.objects) == 8 and len(attempts) == 1
+
+
+@pytest.mark.parametrize("case", ["running", "failed_resource", "wrong_canvas", "wrong_id", "wrong_count"])
+def test_bad_receipt_stops_before_any_download(executor, monkeypatch, case):
+    config, storage, paths = executor
+    original = app.cli_json
+
+    def cli(settings, args, *rest):
+        assert args[0] != "resource"
+        result = original(settings, args, *rest)
+        if args[0] == "operation":
+            if case == "running":
+                result["state"] = "running"
+            elif case == "failed_resource":
+                result["resources"][-1]["state"] = "failed"
+            elif case == "wrong_canvas":
+                result["resources"][-1]["sourceProjectId"] = "another"
+            elif case == "wrong_id":
+                result["operationRef"] = str(app.uuid4())
+            else:
+                result["resources"].pop()
+        return result
+
+    monkeypatch.setattr(app, "cli_json", cli)
+    with pytest.raises(RuntimeError):
+        app.generate(config, app.Job(**JOB))
+    assert not storage.uploaded and not paths
 
 
 def test_role_session_refresh_and_fail_before_billable_call(monkeypatch):
