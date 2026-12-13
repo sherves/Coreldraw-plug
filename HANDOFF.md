@@ -8,6 +8,8 @@
 
 ## 0. 一句话现状
 
+**2026-12-13 V4 云端**：国内、海外网关已部署 `60b2965`，见[发布及回滚记录](docs/deployments/gateway-v4-20261213.md)、[Windows 接口契约](docs/deployments/gateway-contract-v4.md)。Nano 已配置；即梦和 Codex 均关闭。Codex 完成无账号隔离探测，未部署生产账号。Windows 另有独立主线，按 5090 桌面 V4 交接及实际 Git 状态接续，下面免安装版为历史对照。
+
 **Phase 2 验收修复版优先使用**：5090 `D:\cdr-prepress-phase2\portable-chutumao\cdr-desktop-companion.exe`（出图猫），客户端和边车配套使用。海外 `phase2-qa1` 已上线，回滚目录 `/opt/gateway-overseas/release-before-phase2-qa1`。登录店员账号后待完成生产四候选、高清、透明与矢量写回验收。见[修复复测记录](docs/acceptance/phase2-qa1.md)。
 
 **Phase 1 主流程已在 5090 真机跑通。** 先前的 CorelDRAW 2021 已通过生产生图、四段下载和置入；现用 CorelDRAW 2020 已通过边车选框、CMYK 置入、单步撤销和另存 v14。同一台 5090 上的 CorelDRAW X4 已打开该样稿，结构、尺寸和 CMYK 位图保持一致。受控 TCP 断流续传已通过，生产线路实地闪断待测。Codex 订阅桥接尚未部署。
