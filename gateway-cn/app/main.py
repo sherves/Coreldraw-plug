@@ -24,7 +24,9 @@ from pydantic import BaseModel, ConfigDict, Field, HttpUrl, ValidationError, fie
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from .dreamina_oss import DreaminaOssBusy, DreaminaOssConfig, DreaminaOssRejected, DreaminaOssService
+from .dreamina_oss import (
+    DreaminaOssBusy, DreaminaOssConfig, DreaminaOssNotSubmitted, DreaminaOssRejected, DreaminaOssService,
+)
 from .dreamina_service import DreaminaError, DreaminaService, DreaminaTimeout
 from .sub_vault import (
     DEFAULT_ITERATIONS,
@@ -396,6 +398,9 @@ def create_app(
                 await asyncio.gather(forwarded, disconnected, return_exceptions=True)
         except DreaminaOssBusy:
             raise HTTPException(429, "Dreamina executor is busy") from None
+        except DreaminaOssNotSubmitted:
+            raise HTTPException(503, "Dreamina storage unavailable",
+                                headers={"X-CDR-Submission": "not-submitted"}) from None
         except DreaminaOssRejected:
             raise HTTPException(422, "Dreamina executor rejected the request") from None
         except DreaminaTimeout:

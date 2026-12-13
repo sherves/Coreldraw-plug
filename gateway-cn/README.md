@@ -91,6 +91,8 @@ server {
 
 转发预算用 `dreamina_oss_executor.timeout_seconds` 配置，默认 260 秒，覆盖执行器 210 秒生成预算并留出回滚余量。并发沿用 `dreamina_max_concurrent`，等槽最多 5 秒。店员断开时网关关闭执行器请求，反代须传播断连。门店下载域名须由客户端另行配置和信任，`8:1` 请求返回 `422`。
 
+执行器在提交前检查 OSS 内网读写与清理权限。仅当受信执行器返回 `503` 且响应头 `X-CDR-Submission` 唯一且值为 `not-submitted` 时，网关才把这类存储拒绝以同样的状态码和标记告知客户端。其他执行器 `503` 归一为无标记 `502`。不向客户端透传上游错误正文。公网维护页的 `503` 不能当成上述明确拒绝。
+
 执行器需要单独的中国区运行环境，与私有 OSS 桶同地域。它负责 CLI 登录态、专用画布、模型权限、临时磁盘和 OSS 角色授权。流程为创建生图任务、等待完成、按成功资源 ID 下载到仅服务账号可访问的临时目录、通过 `oss-cn-<region>-internal.aliyuncs.com` 上传到私有桶，然后用公网桶地址签发 600 秒的 V4 GET URL。使用 ASCII 对象键，例如 `jobs/<任务标识>/1.png`，签名所需请求头限于客户端会自动发送的 `Host`。临时文件在完成、失败或取消后清理，部分上传的对象由执行器回收。执行器每 5 分钟主动扫描并删除满 23 小时的对象，桶的 1 天生命周期兜底。 [执行器部署和清理说明](../dreamina-oss-executor/README.md) · [OSS 生命周期执行时点](https://www.alibabacloud.com/help/en/oss/analysis-of-the-reasons-why-the-oss-configuration-file-does-not-take-effect-after-its-lifecycle)
 
 以下是仓库核查过的 `dreamina-canvas` 1.5.2 接口，供独立执行环境复用。部署时使用参数数组调用，`DREAMINA_CLI`、`DREAMINA_PROFILE`、`DREAMINA_PROJECT`、`DREAMINA_MODEL` 和临时路径由该环境配置。 [即梦 CLI 命令核查](../docs/surveys/dreamina-cli.md)
@@ -99,7 +101,7 @@ server {
 "$DREAMINA_CLI" --profile "$DREAMINA_PROFILE" --region cn --format json --non-interactive \
   node create image --project-id "$DREAMINA_PROJECT" --mode t2i --model "$DREAMINA_MODEL" \
   --ratio "$DREAMINA_RATIO" --resolution 2K --count "$DREAMINA_COUNT" --prompt="$DREAMINA_PROMPT" \
-  --submit-id "$DREAMINA_SUBMIT_ID" --run
+  --submit-id "$DREAMINA_SUBMIT_ID" --credit-ceiling "$DREAMINA_CREDIT_CEILING" --run
 
 "$DREAMINA_CLI" --profile "$DREAMINA_PROFILE" --region cn --format json --non-interactive \
   operation wait "$DREAMINA_SUBMIT_ID" --project-id "$DREAMINA_PROJECT" --timeout 120s --interval 5s

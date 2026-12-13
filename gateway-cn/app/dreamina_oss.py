@@ -99,6 +99,10 @@ class DreaminaOssRejected(DreaminaError):
     pass
 
 
+class DreaminaOssNotSubmitted(DreaminaError):
+    pass
+
+
 class DreaminaOssService:
     def __init__(
         self, config: DreaminaOssConfig, bearer: str | None, *, max_concurrent: int,
@@ -141,6 +145,8 @@ class DreaminaOssService:
         ) as response:
             if response.status_code == 429:
                 raise DreaminaOssBusy("Dreamina executor is busy")
+            if response.status_code == 503 and response.headers.get("X-CDR-Submission") == "not-submitted":
+                raise DreaminaOssNotSubmitted("Dreamina storage unavailable")
             if response.status_code == 504:
                 raise DreaminaTimeout("Dreamina executor timed out")
             if response.status_code == 422:

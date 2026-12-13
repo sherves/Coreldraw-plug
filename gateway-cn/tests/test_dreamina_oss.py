@@ -211,6 +211,29 @@ def test_executor_status_is_normalized_without_reading_error_body(oss_gateway, s
         assert client.post(ROUTE, headers=auth, json={"prompt": "art"}).status_code == expected
 
 
+@pytest.mark.parametrize(("status", "markers", "expected"), [
+    (503, ["not-submitted"], 503),
+    (503, [], 502),
+    (503, ["unknown"], 502),
+    (503, ["not-submitted", "unknown"], 502),
+    (500, ["not-submitted"], 502),
+])
+def test_only_explicit_preflight_failure_is_safe(oss_gateway, status, markers, expected):
+    calls = []
+
+    def upstream(request):
+        calls.append(request.url)
+        return httpx.Response(status, headers=[("X-CDR-Submission", marker) for marker in markers],
+                              text="private storage details")
+
+    client, auth = oss_gateway(upstream)
+    with client:
+        response = client.post(ROUTE, headers=auth, json={"prompt": "art"})
+        assert response.status_code == expected and len(calls) == 1
+        assert "private storage details" not in response.text
+        assert response.headers.get("X-CDR-Submission") == ("not-submitted" if expected == 503 else None)
+
+
 def test_same_oss_key_cannot_count_as_two_candidates(oss_gateway):
     first = signed_link()
     second = first.replace(OSS_HOST, OSS_HOST + ":443").replace("a" * 64, "b" * 64)

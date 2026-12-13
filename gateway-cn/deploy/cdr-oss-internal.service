@@ -1,0 +1,14 @@
+[Unit]
+Description=Allow replies to local HTTPS requests to Chengdu OSS internal endpoints
+After=network-online.target tailscaled.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# Chengdu ECS only. Never modify ts-input or allow new inbound connections.
+ExecStart=/usr/sbin/iptables -w 5 -I INPUT 1 -i eth0 -p tcp --sport 443 --dport 32768:60999 -m iprange --src-range 100.115.155.11-100.115.155.18 -m conntrack --ctstate ESTABLISHED --ctdir REPLY -m comment --comment cdr-oss-chengdu-https -j ACCEPT
+ExecStop=/usr/sbin/iptables -w 5 -D INPUT -i eth0 -p tcp --sport 443 --dport 32768:60999 -m iprange --src-range 100.115.155.11-100.115.155.18 -m conntrack --ctstate ESTABLISHED --ctdir REPLY -m comment --comment cdr-oss-chengdu-https -j ACCEPT
+
+[Install]
+WantedBy=multi-user.target

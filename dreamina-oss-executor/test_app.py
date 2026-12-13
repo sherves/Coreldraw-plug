@@ -29,10 +29,23 @@ class Storage:
         self.objects = {}
         self.uploaded = []
         self.deleted = []
+        self.probes = {}
         self.after_upload = lambda: None
+
+    def list_objects_v2(self, request):
+        assert request.prefix == "jobs/" and request.max_keys == 1
+        return app.oss.ListObjectsV2Result(contents=[])
+
+    def head_object(self, request):
+        assert self.probes[request.key] == b"1"
+        return app.oss.HeadObjectResult(content_length=1, etag='"probe"')
 
     def put_object(self, request):
         assert request.cache_control == "private, no-store"
+        if request.key.endswith("/probe.txt"):
+            assert request.key.startswith("jobs/") and request.content_length == 1
+            self.probes[request.key] = request.body
+            return app.oss.PutObjectResult(etag='"probe"')
         self.objects[request.key] = request.body.read()
         self.uploaded.append(request.key)
         self.after_upload()
@@ -40,6 +53,9 @@ class Storage:
     def delete_multiple_objects(self, request):
         assert request.bucket == "fixture-bucket" and request.delete.quiet is False
         for obj in request.delete.objects:
+            if obj.key.endswith("/probe.txt"):
+                self.probes.pop(obj.key, None)
+                continue
             self.objects.pop(obj.key, None)
             self.deleted.append(obj.key)
         return SimpleNamespace(deleted_objects=request.delete.objects)
@@ -66,6 +82,7 @@ def executor(monkeypatch):
                 {"resourceId": f"resource-{index}"} for index in range(submission["count"])
             ]}
         path = Path(args[args.index("--output") + 1])
+        assert not any(previous.exists() for previous in paths)
         path.write_bytes(PNG)
         paths.append(path)
         return {"resourceId": args[2], "size": len(PNG), "sha256": hashlib.sha256(PNG).hexdigest()}
@@ -96,7 +113,7 @@ def test_role_session_refresh_and_fail_before_billable_call(monkeypatch):
     monkeypatch.setattr(app, "cli_json", lambda *_: pytest.fail("must not launch generation"))
     config = app.Settings(Path("/dev/null"), "offline", "fixture", "test-model",
                           "fixture-bucket", "cn-chengdu", 10, TOKEN, role)
-    with pytest.raises(RuntimeError, match="lifetime"):
+    with pytest.raises(app.StorageUnavailable):
         app.generate(config, app.Job(**JOB))
     link = config.oss_client(False).presign(app.oss.GetObjectRequest(
         bucket=config.bucket, key="jobs/sample/1.png"), expires=timedelta(minutes=10)).url
@@ -104,7 +121,7 @@ def test_role_session_refresh_and_fail_before_billable_call(monkeypatch):
     assert role.get_credentials() is not initial
 
 
-async def post(application, body=JOB, disconnected=None):
+async def post(application, body=JOB, disconnected=None, headers=None):
     incoming = asyncio.Queue()
     incoming.put_nowait({"type": "http.request", "body": json.dumps(body).encode()})
     sent = []
@@ -126,7 +143,30 @@ async def post(application, body=JOB, disconnected=None):
         "headers": [(b"authorization", b"Bearer " + TOKEN), (b"content-type", b"application/json")],
     }
     await application(scope, receive, send)
+    if headers is not None:
+        headers.update(sent[0]["headers"])
     return sent[0]["status"], json.loads(sent[-1]["body"])
+
+
+@pytest.mark.parametrize("failure", ["list_objects_v2", "put_object", "head_object", "etag", "delete_multiple_objects"])
+def test_storage_preflight_stops_before_submission(executor, monkeypatch, failure):
+    _, storage, _ = executor
+    monkeypatch.setattr(app, "cli_json", lambda *_: pytest.fail("storage failure must prevent generation"))
+
+    def fail(request):
+        if failure == "put_object":
+            Storage.put_object(storage, request)
+        raise OSError("sensitive provider error")
+
+    if failure == "etag":
+        monkeypatch.setattr(storage, "head_object", lambda _: app.oss.HeadObjectResult(content_length=1, etag="bad"))
+    else:
+        monkeypatch.setattr(storage, failure, fail)
+    headers = {}
+    status, body = asyncio.run(post(app.create_app(), headers=headers))
+    assert status == 503 and headers[b"x-cdr-submission"] == b"not-submitted"
+    assert "sensitive" not in str(body) and not storage.uploaded
+    assert bool(storage.probes) == (failure == "delete_multiple_objects")
 
 
 @pytest.mark.parametrize("count", [1, 2, 4])
@@ -141,7 +181,7 @@ def test_success_uses_real_sdk_signature(executor, count):
         assert url.path[1:] in storage.objects
         assert query["x-oss-signature-version"] == ["OSS4-HMAC-SHA256"]
         assert 599 <= int(query["x-oss-expires"][0]) <= 600
-    assert not storage.deleted and all(not path.parent.exists() for path in paths)
+    assert not storage.probes and not storage.deleted and all(not path.parent.exists() for path in paths)
 
 
 @pytest.mark.parametrize(("reason", "status"), [("disconnect", 499), ("cancel", None), ("timeout", 504)])
@@ -158,8 +198,9 @@ def test_slot_stays_busy_until_upload_ends_and_rollback_finishes(executor, monke
         assert release.wait(3)
 
     def delete(request):
-        rolled_back.set()
-        assert release_cleanup.wait(3)
+        if not request.delete.objects[0].key.endswith("/probe.txt"):
+            rolled_back.set()
+            assert release_cleanup.wait(3)
         return original_delete(request)
 
     storage.after_upload = upload
@@ -210,7 +251,9 @@ def test_ambiguous_put_failure_deletes_attempted_key(executor):
             raise OSError("fixture failure after write")
 
     storage.after_upload = fail_second
-    status, body = asyncio.run(post(app.create_app()))
+    headers = {}
+    status, body = asyncio.run(post(app.create_app(), headers=headers))
+    assert b"x-cdr-submission" not in headers
     assert status == 502 and "fixture" not in body["detail"]
     assert len(storage.uploaded) == 2 and storage.uploaded == storage.deleted and not storage.objects
     assert all(not path.parent.exists() for path in paths)

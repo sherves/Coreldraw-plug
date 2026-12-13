@@ -131,6 +131,10 @@ class JobCancelled(Exception):
     pass
 
 
+class StorageUnavailable(Exception):
+    """Only raised before any potentially billable CLI invocation."""
+
+
 def delete_objects(client: oss.Client, bucket: str, keys: list[str]) -> None:
     result = client.delete_multiple_objects(oss.DeleteMultipleObjectsRequest(
         bucket=bucket, delete=oss.Delete(objects=[oss.DeleteObject(key=key) for key in keys], quiet=False),
@@ -226,12 +230,41 @@ def check_image(path: Path, result: dict, resource: str) -> tuple[str, str]:
     return detected, FORMATS[detected][0]
 
 
+def storage_preflight(config: Settings, run: JobRun) -> oss.Client:
+    """Exercise the private endpoint and job permissions without reading image data."""
+    run.remaining()
+    try:
+        if not config.credentials.get_credentials().has_keys():
+            raise RuntimeError("OSS credentials unavailable")
+        client = config.oss_client(internal=True)
+        run.remaining()
+        client.list_objects_v2(oss.ListObjectsV2Request(bucket=config.bucket, prefix=JOB_PREFIX, max_keys=1))
+        run.remaining()
+        key = f"{JOB_PREFIX}{uuid4()}/probe.txt"
+        try:
+            result = client.put_object(oss.PutObjectRequest(
+                bucket=config.bucket, key=key, body=b"1", content_length=1,
+                content_type="text/plain", cache_control="private, no-store",
+            ))
+            run.remaining()
+            info = client.head_object(oss.HeadObjectRequest(bucket=config.bucket, key=key))
+            if info.content_length != 1 or not result.etag or result.etag != info.etag:
+                raise RuntimeError("OSS preflight metadata mismatch")
+        finally:
+            # Even an interrupted PUT may have stored the object.
+            delete_objects(client, config.bucket, [key])
+        run.remaining()
+        return client
+    except JobCancelled:
+        raise
+    except Exception:
+        raise StorageUnavailable() from None
+
+
 def generate(config: Settings, job: Job, run: JobRun | None = None) -> list[str]:
     run = run if run is not None else JobRun(config)
-    # Do not spend credits when the role is unbound or the service has no keys.
-    run.remaining()
-    if not config.credentials.get_credentials().has_keys():
-        raise RuntimeError("OSS credentials unavailable")
+    upload = run.upload = storage_preflight(config, run)
+    signing = config.oss_client(internal=False)
     submit_id = str(uuid4())
     project = ["--project-id", config.project]
     submission = cli_json(config, [
@@ -255,8 +288,6 @@ def generate(config: Settings, job: Job, run: JobRun | None = None) -> list[str]
         raise RuntimeError("Duplicate Dreamina resource IDs")
 
     run.remaining()
-    upload = run.upload = config.oss_client(internal=True)
-    signing = config.oss_client(internal=False)
     try:
         with tempfile.TemporaryDirectory(prefix="cdr-jimeng-") as temp:
             for index, resource in enumerate(ids, 1):
@@ -276,6 +307,7 @@ def generate(config: Settings, job: Job, run: JobRun | None = None) -> list[str]
                         bucket=config.bucket, key=key, body=image, content_type=media,
                         content_length=path.stat().st_size, cache_control="private, no-store",
                     ))
+                path.unlink()
         links = []
         for key in run.keys:
             run.remaining()
@@ -397,6 +429,9 @@ def create_app() -> FastAPI:
                 return {"image_urls": links}
             except JobCancelled:
                 raise HTTPException(499, "Gateway disconnected") from None
+            except StorageUnavailable:
+                raise HTTPException(503, "Storage preflight failed",
+                                    headers={"X-CDR-Submission": "not-submitted"}) from None
             except (TimeoutError, subprocess.TimeoutExpired):
                 raise HTTPException(504, "Dreamina job timed out") from None
             except Exception:
