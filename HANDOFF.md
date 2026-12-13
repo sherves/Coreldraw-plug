@@ -8,7 +8,9 @@
 
 ## 0. 一句话现状
 
-**2026-12-13 Codex V3**：`50f5b10` 仅隔离订单原型；海外实际 1 vCPU / 958 MiB，1/2/3 路与 8 张单合成回放 36/36，门店生产仍禁用 Codex。官方原生计入 Codex 用量，未证实可程序化复现网页 Instant。下一步需业主授权本人单图对照，不能按旧 §3.3 直接导入三个个人号。[证据与决策](docs/surveys/codex-v3-lab-results.md) · [Windows V3.1 模拟说明](docs/deployments/codex-windows-v3.1.md)。
+**2026-12-13 19:57 CST RC9**：5090 回报 `rc1-07bc858@ba543cc`，已交付[五项联调回执 V4.4](docs/deployments/windows-rc9-reply-v4.4.md)。限时即梦 QA 转发仅本次至北京时间 21:00，已在 5090 实测回环监听、TLS 正常、匿名能力/订阅/积分 401，管理 404。窗口外需重新约时间；正式 UI 与 CDR 的即梦实测仍待 Windows 回传。公网能力即梦关闭，积分维护 503；海外 v2 能力 404。
+
+**2026-12-13 Codex V3**：`50f5b10` 仅隔离订单原型；海外实际 1 vCPU / 958 MiB，1/2/3 路与 8 张单合成回放 36/36，门店生产仍禁用 Codex。业主已授权指定非锚工作号、原生 1:1 单图一次、不额外付费、不切号、不重试。当前仅完成 dry-run，**未消耗这次授权**：受保护路由有两个工作号可选，无法锁定指定账号。后续须解决单账号锁及禁止回退后再测。[证据与决策](docs/surveys/codex-v3-lab-results.md) · [Windows V3.1 模拟说明](docs/deployments/codex-windows-v3.1.md)。
 
 **2026-12-13 即梦续接**：生产国内网关 `e12eeff` 即梦仍关闭。`6bb6cea` 常驻执行器已部署成都 ECS，Flash 上限 0，HTTPS QA 仅回环开放。蓝银、墨绿两批共 8 张 2560×1440 PNG 经内网 OSS、5090 Rust 下载模块与 Mac 双端取回，断连回滚及原单续交付通过。下一步由 Windows AI 按 [V4.3](docs/deployments/jimeng-windows-v4.3.md) 接正式 UI 和 CDR，Mac 侧在联调时提供临时转发。详见[即梦实测与回滚](docs/deployments/jimeng-oss-chengdu.md)。
 
