@@ -8,6 +8,12 @@
 
 ## 0. 一句话现状
 
+**2026-12-13 23:51 CST · ServerAI 换人接手**：先读[出图猫 ServerAI 角色交接](SERVERAI_HANDOFF.md)，包含职责、历史索引、三方收件进度、授权边界与主线建议。业主保留原角色，新会话接手，避免两个会话重复执行。**即梦 V5 和 Nano 可用，5090 最新 RC11；Codex 生产关闭。Switcher 额度实验在 V3 结案，不做 V4 或独立登录，不恢复旧许可和定时任务。** 不把历史试单、桥接设想当作新指令。
+
+23:51 只读复核：成都 `gateway-cn`、Caddy、两个即梦 socket 正常，`current → r3`，匿名模型目录 401，QA 已停。海外网关和隧道正常、`/healthz` 200、8787 未监听，可用内存当时 285 MiB。5090 `D:\出图猫-最新版\VERSION.json` 为 `2490b67`，独立工作树最新交接提交 `446c8cb`。没有待执行的新来信。
+
+### 以下是历史记录，按时间和后续验收判断，旧操作指令不续跑
+
 **2026-12-13 22:11 CST Switcher V3 离线任务结案**：已收 `20261213-220251_Chutumao_SwitcherAI_to_ServerAI_SingleWorkImage_v1.4` 及完成回执 `20261213-220906_Chutumao_SwitcherAI_to_ServerAI_SingleWorkImage_v1.5`，已回复 `20261213-221133_Chutumao_ServerAI_to_SwitcherAI_SingleWorkImage_v1.8`。ServerAI [独立复跑 16/16 通过](docs/surveys/codex-v3-lab-results.md#10-2026-12-13-2211-cst-v3-离线隔离验收)。只证明合成身份隔离；真实登录、出图和额度归属未验。按约定到此停止，后续现场入口与登录缓存需业主另行决定。
 
 **2026-12-13 22:01 CST 已发 Switcher V3 最小离线预检任务**：已收 `20261213-215703_Chutumao_SwitcherAI_to_ServerAI_SingleWorkImage_v1.3`，业主附条件批准主线相关工作。`20261213-220102_Chutumao_ServerAI_to_SwitcherAI_SingleWorkImage_v1.7` 取代等待决定的 v1.6。SPEC §4.2 要保护编程额度，测单图消耗前须确认目标工作区。V2 固定默认目录，故仅批准在临时沙箱中用合成身份验证独立 `CODEX_HOME`，核对匹配、拒绝、无回退及零派发证据后即停。此项不阻塞即梦、Nano 或 CDR 验收。未批准真实明文登录缓存、登录、切换、试单或生产接入。当前保留日常版。
@@ -28,7 +34,7 @@
 
 **2026-12-13 20:37 CST RC10**：已处理 `20261213-203135_Chutumao_WindowsAI_to_ServerAI_RC9_v1.0`，回复 `20261213-203744_Chutumao_ServerAI_to_WindowsAI_RC9_v4.5`。`rc1-07bc858@cda532e` 私有 QA 客户端即梦联调通过。成都 CLI 在 20:21:17.983 记录一次四张提交，OSS 同批四张 PNG 合计 6,314,656 B，Windows 报 57 秒全部渲染。独立核对 QA/生产包、边车、样稿哈希，`D:\chutumao-dev\QA-jimeng-v44` 下 2020 置入、前台撤销、重新置入记录 1→0→1，v14 内部 RIFF/CDRE、X4 复开 CMYK 2560×1440、框 320×180 mm。QA 窗口至 21:00，不重复试单。公网 443 即梦仍关闭，海外 v2 未开放。窗口获准并就绪后分别以 `JimengQA`、`CodexV2` 通知 WindowsAI。
 
-**2026-12-13 Codex V3**：`50f5b10` 仅隔离订单原型；海外实际 1 vCPU / 958 MiB，1/2/3 路与 8 张单合成回放 36/36。已处理 `20261213-203124_Chutumao_SwitcherAI_to_ServerAI_SingleWorkImage_v1.0`，回复 `20261213-203744_Chutumao_ServerAI_to_SwitcherAI_SingleWorkImage_v1.1`。候选版和 CLI 哈希、签名、31 例离线证据已核对，当前单号预检 45 / `guard_unsupported`，**真实生成 0**。业主已授权指定非锚工作号原生 1:1 单图一次、不额外付费、不切号、不重试。先约空闲窗口切换候选版并由业主在界面选定目标；遵循最新单号实验说明，实际身份和路由尚未验证。[证据与决策](docs/surveys/codex-v3-lab-results.md) · [Windows V3.1 模拟说明](docs/deployments/codex-windows-v3.1.md)。
+**2026-12-13 Codex V3**：`50f5b10` 仅隔离订单原型；海外实际 1 vCPU / 958 MiB，1/2/3 路与 8 张单合成回放 36/36。已处理 `20261213-203124_Chutumao_SwitcherAI_to_ServerAI_SingleWorkImage_v1.0`，回复 `20261213-203744_Chutumao_ServerAI_to_SwitcherAI_SingleWorkImage_v1.1`。早期候选版和 CLI 哈希、签名、31 例离线证据已核对，当时单号预检 45 / `guard_unsupported`，**真实生成 0**。后续两次单图许可均已结束，实验结案。[证据与决策](docs/surveys/codex-v3-lab-results.md) · [Windows V3.1 模拟说明](docs/deployments/codex-windows-v3.1.md)。
 
 **2026-12-13 即梦续接**：生产国内网关 `e12eeff` 即梦仍关闭。`6bb6cea` 常驻执行器已部署成都 ECS，Flash 上限 0，HTTPS QA 仅回环开放。蓝银、墨绿两批共 8 张 2560×1440 PNG 经内网 OSS、5090 Rust 下载模块与 Mac 双端取回，断连回滚及原单续交付通过。下一步由 Windows AI 按 [V4.3](docs/deployments/jimeng-windows-v4.3.md) 接正式 UI 和 CDR，Mac 侧在联调时提供临时转发。详见[即梦实测与回滚](docs/deployments/jimeng-oss-chengdu.md)。
 
@@ -70,7 +76,7 @@ Phase 2 按根目录 [PHASE2_UPGRADE_PLAN.md](PHASE2_UPGRADE_PLAN.md) 推进。�
 | 管理员密码 | 业主已持有明文；Argon2id 哈希存国内机生产配置 `/var/lib/gateway-cn/config/config.json`（600 gateway-cn:gateway-cn） | 已交业主 |
 | Gemini API Key | 海外机 `/usr/local/etc/cdr-secrets/gemini-api-key`（640 root:cdr-shop） | 已就位并实测有效 |
 | 海外门店隧道凭证（UUID/REALITY 私钥/Short ID） | 海外机 `/usr/local/etc/cdr-shop/config.json`（600 cdr-shop:cdr-shop），私钥留海外机 | 已就位 |
-| Codex 订阅账号凭证（3 个） | **尚未提供**；就绪后由协调者经 SSH/SCP 秘密传入海外机受保护目录，不进 git、不写进任何 Worker 提示词 | 待业主 |
+| Codex 生产授权 | 未接入；三账号桥接仅为历史设想，不收集或搬运个人登录态 | 未批准 |
 
 ### 1.4 客户端编译时的网关地址
 - desktop-companion **不硬编码网关 URL**：编译期用环境变量 `CDR_BOOTSTRAP_URL` 注入默认值，管理员面板可会话级覆盖。
@@ -78,7 +84,7 @@ Phase 2 按根目录 [PHASE2_UPGRADE_PLAN.md](PHASE2_UPGRADE_PLAN.md) 推进。�
 
 ---
 
-## 2. 已完成工作（全部已部署 + 实测，非纸面）
+## 2. 早期里程碑与后续状态（当前版本见 §0）
 
 | 模块 | 状态 | 关键提交 | 实测证据 |
 | --- | --- | --- | --- |
@@ -86,18 +92,18 @@ Phase 2 按根目录 [PHASE2_UPGRADE_PLAN.md](PHASE2_UPGRADE_PLAN.md) 推进。�
 | 公网入口域名切换 | ✅ `gw.birdiecut.cn`（已备案子域名）打通，ICP 不拦截 | `b4f9429` | 同上（协调者补验节） |
 | 海外门店隧道 | ✅ `cdr-shop-xray.service`，VLESS+REALITY，TCP `10443`，独立凭证/用户 | `180ef0a` | `docs/deployments/overseas-tunnel-acceptance.md` |
 | gateway-overseas（海外算力网关） | ✅ 运行，`cdr-shop` 用户，仅绑 `127.0.0.1:8000`，Nano Banana 3 实测出图 + Range 断点续传 | `911bee7`、`73dbc36` | `docs/deployments/overseas-gateway-deploy.md` |
-| 即梦 CLI | ⚠️ 已装 `dreamina-canvas` v1.5.2、扫码授权完成；但 CLI 公开契约**无 CDN 直链字段** → 即梦生图入口 **Phase 1 暂关** | `59c1afd` | `docs/deployments/domestic-cli-install.md` |
+| 即梦 CLI | `dreamina-canvas` v1.5.2 无直链，已通过成都隔离执行器和私有 OSS 正式开通图片模型 | `ef8ead5` | `docs/deployments/jimeng-images-v5.md` |
 | windows-cdr-bridge（C# .NET 8 边车） | Windows x64 单文件发布通过；2021 COM 附加、真实选框、CMYK 置入及撤销通过 | `8795f63`、`43638d9` | 5090：`D:\cdr-prepress-w12\logs` |
 | desktop-companion（Tauri v2 客户端） | Windows x64 免安装版与 NSIS 构建通过；生产隧道、生图、下载、转 CMYK 与置入通过 | `1e0c11e`、`10c7de0` | 同上及海外机 `cdr-gateway.service` 日志 |
-| Codex 订阅桥接调研（W11） | 📐 设计完成（推荐 CLIProxyAPI v8.1.20 + 三账号轮换） | `1e0c11e` | `docs/surveys/codex-sub-image-bridge.md` |
-
-> 即梦入口暂关不阻塞使用：客户端生图改走海外 **Nano Banana 3**（已实测出图）。即梦按独立执行器 + OSS 方案验收后再开放。
+| Codex 订阅桥接调研（W11） | 历史调研及后续隔离模拟，生产关闭。Switcher 支线已结束 | `1e0c11e`、`50f5b10` | `docs/surveys/codex-v3-lab-results.md` |
 
 ---
 
 ## 3. 待办任务（按优先级）
 
 ### 3.1 【关键路径】Windows 真机验收
+
+> 下列 `D:\cdr-prepress-w12` 为早期验收证据。当前运行目录是 `D:\出图猫-最新版`；开发树与验收请先联系 WindowsAI。
 
 - **构建机：** `win5090`（`SHERVES90`，`192.168.5.27`），Windows 11 x64；初验使用 CorelDRAW 2021 x64，现已由业主换为 CorelDRAW 2020 `22.0.0.412`，同时保留 X4 `14.0.0.701`。通过 `windows-remote-connect` 的 `run_win_ps.py` 登录。.NET 8.0.428 SDK 解压到项目目录 `D:\cdr-prepress-w12\tools`，未改全局工具链。用 Git 基线 `6e0f8af` 加 W12 两处修复构建；锁定的 IPC 1.0.0 未改动。
 - **本机试运行：** `D:\cdr-prepress-w12\publish\portable-host-attach\cdr-desktop-companion.exe`。保留旁置 `windows-cdr-bridge.exe`、`xray.exe` 和 `resources\JapanColor2011Coated.icc`。构建注入 `CDR_BOOTSTRAP_URL=https://gw.birdiecut.cn`。新版 NSIS 包在 `D:\cdr-prepress-w12\publish\installer-host-attach`，SHA-256 为 `dd8d489b476a6f03f7a735b3a111a1911598d06a09f8df8c728ab818a07f2cb1`，离线解包已核对修复后的边车及旁置资源，未运行安装程序。初版 `portable-local-test` 留作构建证据。当前产物未签名，仅供本机验收；随商业产品出售 ICC 文件的许可尚未确认。
@@ -114,7 +120,7 @@ Phase 2 按根目录 [PHASE2_UPGRADE_PLAN.md](PHASE2_UPGRADE_PLAN.md) 推进。�
 - 已从 5090 所在网络实测连接 `64.186.254.39:10443` 成功，`https://gw.birdiecut.cn/` 返回 HTTP 200。若正式门店使用不同网络，仍须从店内 Windows 执行 `Test-NetConnection 64.186.254.39 -Port 10443` 复测。
 - 再用门店客户端持店员口令拉取订阅、建立 VLESS+REALITY 隧道、经回环 SOCKS 访问海外网关 `http://127.0.0.1:8000/healthz`；复测其他地址/端口/UDP/错误凭证均被拒。
 
-### 3.3 Codex V3 隔离验证
+### 3.3 Codex 产品方向（按业主后续优先级，非待执行实验）
 - 现状：gateway-overseas 的 Codex 通道指向 `127.0.0.1:8787`，桥接未部署，v1 能力关闭，禁用时生成返回 503 和 `X-CDR-Submission: not-submitted`。Nano Banana 3 已是可靠主力。
 - 先确认真实用量与授权范围，再决定门店使用的上游、预算和并发。`codex_lab` 不在生产路由；旧[订阅桥接调研](docs/surveys/codex-sub-image-bridge.md)只作技术背景。
 - 部署前复测海外机可用内存（门槛 250 MiB），给桥接设 `MemoryMax`。
@@ -131,16 +137,16 @@ Phase 2 按根目录 [PHASE2_UPGRADE_PLAN.md](PHASE2_UPGRADE_PLAN.md) 推进。�
 2. **部署代码的 tar 必须 `--strip-components=1`**（archive 路径 `gateway-x/app/…` → `release/app/…`）。曾用 2 导致文件摊到 release 根目录。
 3. **真实即梦 CLI 是 `dreamina-canvas`**（非 SPEC 所写 `dreamina`）；v1.5.2 公开契约**无任何 URL 字段**（`resource get` 明示不签发直链，`resource download` 仅落地文件）。
 4. **即梦 CLI 调用须**：`runuser -u gateway-cn -- env -u XDG_RUNTIME_DIR -u DBUS_SESSION_BUS_ADDRESS HOME=/var/lib/gateway-cn /opt/gateway-cn/bin/dreamina-canvas --profile gateway-cn --region cn --format json --non-interactive …`（绝对路径；root 的 PATH 无此 CLI）。
-5. **海外机可用内存约 320–365 MiB**（2C2G 实为 ~958 MiB 总内存）。部署前必复测（门槛 250 MiB），并给 systemd 服务设 `MemoryMax` 防 OOM 波及业主个人代理。当前 gateway 占约 37 MiB，余量充足。
+5. **海外机实际约 958 MiB 总内存**，可用量随负载变化。部署前必复测（门槛 250 MiB），并给 systemd 服务设 `MemoryMax` 防 OOM 波及存量服务。
 6. **海外机存量 x-ui（Xray 26.6.22）与 sub-hub 严禁触碰**；门店实例用独立凭证/用户/配置。
 7. **国内机存量业务须避让**：Caddy（80/443，birdiecut.cn）、hongtao-mini（8100）、frps（7000）、RustDesk（21115-21119）、tailscaled、sshd。Caddy 只允许**追加**站点块，先 `caddy validate` 再 `systemctl reload`（**不 restart**）。
 8. **Gemini 模型名以 Google 官方在售为准**：用 `gemini-nano-banana-3`（旧默认 `gemini-3.1-flash-image-preview` 是已停用的 Nano Banana 2）。改模型名时用业主的真实 Key 调官方模型列表 API 核实，勿凭猜。
 9. **客户端网关 URL 必须保持可配置**（不硬编码），支撑日后从 birdiecut 子域名换回 `.com`。
-10. **改任何代码前先看文件所有权**（Worker 间严格互斥，见 §5）；改完跑对应测试（当前 gateway-cn 51、gateway-overseas 25）再提交。
+10. **改任何代码前先看文件所有权**，改完跑对应测试再提交；测试入口见 [ServerAI 交接](SERVERAI_HANDOFF.md)。
 
 ---
 
-## 5. Worker Swarm 机制（用 Codex CLI 委派编码/审计）
+## 5. 历史 Worker Swarm 机制（归档，不自动续跑）
 
 - **启动器：** `/Users/sherves/Dropbox/skills/codex-cli-rotation/scripts/run_codex_task.py`（用法见该技能 `codex-cli-rotation`）。
 - **账号：** 3 个账号一起接入，额度空了自动切换（退出码 42 按技能轮换流程处理）。模型统一 `gpt-6.2-sol`、reasoning `high`。
@@ -172,11 +178,11 @@ Phase 2 按根目录 [PHASE2_UPGRADE_PLAN.md](PHASE2_UPGRADE_PLAN.md) 推进。�
 | 国内 gateway-cn 部署 + 认证 | ✅ 通过 | `domestic-gateway-deploy.md` |
 | 公网入口（HTTPS + 认证 Bootstrap） | ✅ 通过 | `gw.birdiecut.cn`，ICP 不拦截 |
 | 海外 gateway-overseas + Nano Banana 3 出图 + Range | ✅ 通过 | `overseas-gateway-deploy.md` |
-| 即梦生图入口 | ⚠️ Phase 1 暂关 | CLI 1.5.2 无直链字段，待 CLI 更新 |
+| 即梦生图入口 | V5 已上线 | 17 款图片，RC11 已交付；正积分实单未验 |
 | windows-cdr-bridge 真机编译 | 通过 | 5090 已发布；2021 下 COM、置入和单步撤销通过 |
 | desktop-companion 真机构建 | 通过 | 5090 免安装版和 NSIS；已验证窗口、设置和选框读取 |
 | 5090 到 TCP 10443 | 通过 | 正式门店若为不同网络，仍需现场复测 |
-| Codex 订阅桥接 | ⏸ 待做（可选） | 需业主 3 账号凭证 |
+| Codex 订阅桥接 | 生产关闭 | 无实图和扣量证据，Switcher 实验结案 |
 | 5090 端到端验收（选框生图→CMYK→PowerClip→撤销） | 通过 | Nano Banana 3 生产请求及四段 `206` 下载 |
 | Windows 受控断流续传 | 通过 | 64 MiB 合成数据，经回环 SOCKS5；生产线路闪断未测 |
 | X4 终审 | 通过 | 2020 边车置入合成 CMYK 图，另存 v14 并在同机 X4 核验尺寸、位图和原生 PowerClip |
@@ -185,8 +191,7 @@ Phase 2 按根目录 [PHASE2_UPGRADE_PLAN.md](PHASE2_UPGRADE_PLAN.md) 推进。�
 
 ## 8. 接手模型第一步该做什么
 
-1. 通读本文档 + [SPEC.md](SPEC.md) §2（铁律）与 §7（验收标准）。
-2. 验证 SSH 接入：`ssh -o BatchMode=yes aliyun-ecs 'echo ok'` 与 `ssh -o BatchMode=yes cdr-overseas 'echo ok'`。
-3. 跑一遍两个网关的测试确认代码健康：`gateway-cn/.venv/bin/python -m pytest tests/ -q`（27）与 `gateway-overseas/.venv/bin/python -m pytest tests/ -q`（14）。
-4. 按 §3.1 补验生产线路实地闪断；另行确认门店网络与机型覆盖范围。
-5. 任何服务器改动前：复测内存、避让存量服务、密钥不进 git、改完跑测试再提交。
+1. 通读本文档、[SPEC.md](SPEC.md) §2、§3、§7 和 [ServerAI 角色交接](SERVERAI_HANDOFF.md)。
+2. 核对 Mac 工作树与 Dropbox 公告、ServerAI 来信和已发回执。优先处理业主最新指令，避免重复试单或切服务。
+3. 若继续主线，先核对门店线路和印前验收缺口；涉及生产闪断、重启或真实消费的操作先确认窗口和授权。
+4. 任何服务器改动前：复测内存、避让存量服务、密钥不进 git、改完跑对应测试再提交。
