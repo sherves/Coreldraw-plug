@@ -8,7 +8,7 @@
 
 ## 0. 一句话现状
 
-**2026-12-13 即梦续接**：国内网关版本 `e12eeff`。Flash 零积分原单四张 2560×1440 PNG 已经成都 ECS 隔离任务临时下载、内网上传私有 OSS，再由 5090 的原版 Rust 下载模块和 Mac 各自直拉，SHA-256 全部一致。ECS 临时文件及 OSS 本批副本已清理。此次为一次性原任务恢复，常驻隔离执行器、断连回滚和正式 UI 待验收，门店入口关闭。详见[即梦实测与回滚](docs/deployments/jimeng-oss-chengdu.md)。
+**2026-12-13 即梦续接**：生产国内网关 `e12eeff` 即梦仍关闭。`6bb6cea` 常驻执行器已部署成都 ECS，Flash 上限 0，HTTPS QA 仅回环开放。蓝银、墨绿两批共 8 张 2560×1440 PNG 经内网 OSS、5090 Rust 下载模块与 Mac 双端取回，断连回滚及原单续交付通过。下一步由 Windows AI 按 [V4.3](docs/deployments/jimeng-windows-v4.3.md) 接正式 UI 和 CDR，Mac 侧在联调时提供临时转发。详见[即梦实测与回滚](docs/deployments/jimeng-oss-chengdu.md)。
 
 **2026-12-13 V4 云端**：国内、海外网关已部署 `60b2965`，见[发布及回滚记录](docs/deployments/gateway-v4-20261213.md)、[Windows 接口契约](docs/deployments/gateway-contract-v4.md)。Nano 已配置；即梦和 Codex 均关闭。Codex 完成无账号隔离探测，未部署生产账号。Windows 另有独立主线，按 5090 桌面 V4 交接及实际 Git 状态接续，下面免安装版为历史对照。
 

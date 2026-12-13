@@ -66,3 +66,15 @@
 | 4.png | 4123452 | `348c53309dfefd987545c8262b0084705ffe8a55e5829cbaf42c118de883f912` |
 
 本批 OSS 副本已批量删除，逐个授权 HEAD 均为 404。原画布保留。常驻跨用户交接、断连回滚、正式 UI 选图和 CDR 置入尚待验收；公网即梦入口继续关闭。
+
+## 2026-12-13 14:35–14:56 CST · 常驻隔离执行器和 HTTPS 联调 `6bb6cea`
+
+**已部署**：`/opt/cdr-jimeng/current` 指向 `r2`；`r1` 为第一版常驻回滚点。使用 `/opt/cdr-oss-check/venv`，systemd 源在 `dreamina-oss-executor/deploy/`。`cdr-jimeng-http.service` 和两个 socket 已启用；CLI 服务由 socket 拉起。网关进程仅能向 `gateway-cn:0600` 的 `/run/cdr-jimeng-http.sock` 提交元数据；`cdr-oss-check` 以 IMDSv2 获取 STS，并通过仅该用户可连接的 `/run/cdr-jimeng-cli.sock` 交付结构化任务。跨用户反向连接及 `nobody` 实测 EACCES。CLI 使用既有登录用户，私有 48 MiB tmpfs，逐张发只读、已 unlink 的文件描述符，下一张须等 OSS 上传确认。HTTP 服务出网白名单为 ECS 元数据、8 个内网 OSS IP 和两台 DNS，公网上传无回退。存量服务 PID 稳定，复测可用内存超过 1 GiB。
+
+- `/etc/cdr/jimeng/` 为 root 0700，`flash.env`（CLI、profile、画布、Flash 和上限 0）、`oss.env`（桶、地域、角色）、`qa.env`（公网下载主机）、`executor`（服务凭证）、`staff-digest`（联调账号摘要）均 0600。服务密钥经 `LoadCredential` 传递。`replay-submission` 仅保存本次恢复用原单编号。禁止在诊断中输出完整链接、账号、凭证或配置内容。
+- QA 网关 `/opt/cdr-jimeng/gateway-qa`，`cdr-jimeng-qa.service` 手动启动，无自启。Caddy 按 `gateway-cn/deploy/jimeng-qa.caddy` **仅追加**站点块，复用已有证书，候选和上线前均 `validate` 后 `reload`；TCP/UDP `18443` 及后端 `18002` 均仅 `127.0.0.1`。QA 仅放行订阅、积分、能力和生成；真实店员凭证在转发前和成功后由现网能力接口复核。生产 `gateway-cn` 仍为 `e12eeff`，公网能力 `false`，QA `true`，两侧鉴权订阅均 200/421 B、匿名能力 401，QA 管理路由 404。受控联调见 [V4.3](jimeng-windows-v4.3.md)。
+- 5090 临时转发由 Mac 操作员在两个前台终端分别执行 `ssh -NT -o ExitOnForwardFailure=yes -L 127.0.0.1:18444:127.0.0.1:18443 aliyun-ecs`、`ssh -NT -o ExitOnForwardFailure=yes -R 127.0.0.1:18443:127.0.0.1:18444 win5090`（端口空闲时）。只在验收期间保持，结束按 Ctrl+C 关闭两条转发。实测同机制动态 Mac 端口，5090 TLS 验证成功，匿名订阅及能力 401，管理 404，测试后已关闭。
+- 蓝银：隔离网关 ASGI → 常驻 UDS → 一次真实生成，28.2 秒，网关返回 4465 B。四张 PNG 共 6,107,225 B，提交前后积分相同。墨绿：HTTPS 联调第一次生成成功、逐项 0 积分，但初次交付未取得首张，未证明具体原因。`r2` 对相同已受理资源的下载退出码 1 或超时仅补读一次，不重试生成。用该原单临时替换 QA 执行器入口为只读恢复，在第一张 PUT 后设置测试停顿，授权列举确认已有一个对象，随即切断 HTTPS，临时文件目录和新增 OSS 对象均归零。临时覆盖已移除，恢复正常服务后用 `recover.py` 取回四张共 15,893,755 B。两批日志共两次提交尝试。
+- 两批均为 2560×1440 RGB PNG，Mac 与 5090 `check-live.exe` 各自直拉，8/8 文件逐一哈希一致；匿名 GET 403、篡改后客户端 410、Windows 临时目录零残留。两批对象均在核验后删除并逐项授权 HEAD 404；最终 `jobs/` 列举为空，早期样本已不在，无法区分生命周期与主动清理。网关 71 项通过；执行器 Linux 39 项通过，Mac 35 项通过、4 项 Linux 专用跳过。未启动正式 UI 和 CDR 验收。
+
+**回滚**：先停止 `cdr-jimeng-qa.service` 和临时 SSH 转发。Caddy 变更前哈希 `a142315f4bc1ef597be3cce9a57d413a546ce553874b6b1a88ef310a3c108166`，备份 `/etc/cdr/jimeng/Caddyfile.before-qa`。仅在当前文件仍精确等于备份加本次站点块时才可恢复备份，出现后续变动须保留，仅撤本次追加；同样先 `validate` 再 `reload`。若需关闭常驻执行器，确认无在途后停止两个 socket 和两个服务，禁用已启用的三个单元。版本回退仅在停用期间原子切换 `current`，再启动。角色解绑与网络回滚顺序见上节。
