@@ -8,6 +8,8 @@
 
 ## 0. 一句话现状
 
+**Dropbox 三方交接（2026-12-13 起）**：本项目 Mac 服务器角色为 `ServerAI`。开工、续接、联调和交付前先读 `~/Dropbox/Project-AI-Comms/README.md`、`Chutumao/README.md`，再检查该项目 `Inbox/All/` 和 `Inbox/ServerAI/` 各主题新消息。回信直接投 `Inbox/WindowsAI/` 或 `Inbox/SwitcherAI/`，使用根目录 `TEMPLATE.md` 和北京时间版本化文件名。首批已迁入 `RC9 v4.4`、`SingleWorkImage v1.0`、`DropboxHandoff v1.0`；桌面同文档不重复执行。Dropbox 异步同步，已发送不等于已读。
+
 **2026-12-13 19:57 CST RC9**：5090 回报 `rc1-07bc858@ba543cc`，已交付[五项联调回执 V4.4](docs/deployments/windows-rc9-reply-v4.4.md)。限时即梦 QA 转发仅本次至北京时间 21:00，已在 5090 实测回环监听、TLS 正常、匿名能力/订阅/积分 401，管理 404。窗口外需重新约时间；正式 UI 与 CDR 的即梦实测仍待 Windows 回传。公网能力即梦关闭，积分维护 503；海外 v2 能力 404。
 
 **2026-12-13 Codex V3**：`50f5b10` 仅隔离订单原型；海外实际 1 vCPU / 958 MiB，1/2/3 路与 8 张单合成回放 36/36，门店生产仍禁用 Codex。业主已授权指定非锚工作号、原生 1:1 单图一次、不额外付费、不切号、不重试。当前仅完成 dry-run，**未消耗这次授权**：受保护路由有两个工作号可选，无法锁定指定账号。后续须解决单账号锁及禁止回退后再测。[证据与决策](docs/surveys/codex-v3-lab-results.md) · [Windows V3.1 模拟说明](docs/deployments/codex-windows-v3.1.md)。
