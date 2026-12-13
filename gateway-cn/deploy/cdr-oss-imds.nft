@@ -1,0 +1,13 @@
+table inet cdr_oss_imds
+flush table inet cdr_oss_imds
+table inet cdr_oss_imds {
+    chain local_metadata {
+        type filter hook output priority -5; policy accept;
+        ip daddr 100.100.100.200 tcp dport 80 meta skuid "cdr-oss-check" accept
+        ip daddr 100.100.100.200 counter reject
+    }
+    chain forwarded_metadata {
+        type filter hook forward priority -5; policy accept;
+        ip daddr 100.100.100.200 counter drop
+    }
+}

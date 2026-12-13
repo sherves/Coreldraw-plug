@@ -1,6 +1,7 @@
 [Unit]
 Description=Allow replies to local HTTPS requests to Chengdu OSS internal endpoints
 After=network-online.target tailscaled.service
+PartOf=tailscaled.service
 Wants=network-online.target
 
 [Service]

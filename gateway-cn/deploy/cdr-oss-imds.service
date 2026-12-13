@@ -1,0 +1,17 @@
+[Unit]
+Description=Restrict ECS instance metadata to the dedicated OSS account
+DefaultDependencies=no
+After=local-fs.target nftables.service
+Before=network-pre.target shutdown.target
+Wants=network-pre.target
+Conflicts=shutdown.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# Apply user isolation before networking, independently of the Tailscale rule order.
+ExecStart=/usr/sbin/nft -f /etc/cdr/cdr-oss-imds.nft
+# Keep the egress restriction on stop. Detach the role before removing the nft table.
+
+[Install]
+WantedBy=sysinit.target

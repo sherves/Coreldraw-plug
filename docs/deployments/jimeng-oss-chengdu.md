@@ -40,4 +40,14 @@
 
 原提交 ID 和画布 ID 保存在国内机 root 私有文件 `/etc/cdr/jimeng-flash-zero-check.json`，未保存图片或登录态到该文件。原图仅在即梦侧。执行器已支持显式零积分上限、逐资源状态核验和 `recover.py` 原单续交付；本地 29 项测试通过。待验收时优先复用上述原任务，无需为验证 OSS 重新下单。
 
-待验收：确定符合约束的执行位置后，只向专用角色绑定最小权限策略，实测限定前缀列举、越权拒绝、批量删除、600 秒 V4 签名、店员 Windows 直拉和断连回滚。未启用付费模型。
+## 2026-12-13 12:30 CST · RAM 实例角色和 5090 联调
+
+业主明确批准创建并绑定 `ChutumaoJimengJobsEcs` 到现有成都 ECS，信任主体 `ecs.aliyuncs.com`，只绑定 `ChutumaoJimengOssJobs`。未创建长期 AccessKey。只用服务器上的无登录专用用户 `cdr-oss-check` 和 `/opt/cdr-oss-check/venv`；`/opt/cdr-oss-check/release-aa4d92e` 使用原执行器 SDK 封装进行元数据和非图片读写验收，未启动生图服务。见 [Windows V4.2 联调证据](jimeng-oss-windows-v4.2.md)。
+
+主机在绑定前已限制实例元数据访问：
+
+- `/etc/cdr/cdr-oss-imds.nft` 及 `/etc/systemd/system/cdr-oss-imds.service` 在网络启动前原子装入独立 nft 表，仅允许专用 UID 访问 `100.100.100.200:80`，拒绝其他本机用户及转发。系统管理员仍可切换用户。角色依赖 IMDSv2，凭证只在服务进程内。`gateway-cn` 及 `nobody` 实测被阻止。
+- `/etc/systemd/system/cdr-oss-imds-replies.service` 依赖上述早期规则，在 `tailscaled` 后仅接收已建立的元数据回包。`cdr-oss-internal.service` 同样在 `tailscaled` 后接收 OSS 回包。两者跟随 `tailscaled` 服务重启重建规则。部署源位于 `gateway-cn/deploy/`。`systemd-analyze verify`、回包单元单独重启及重启后真实 STS、写入、负权限测试通过；未重启主机或 Tailscale。公网订阅 200/421 B。
+- 回滚顺序：先停用依赖角色的任务，控制台从实例收回该专用角色并确认；再 `systemctl disable --now cdr-oss-imds-replies.service cdr-oss-imds.service`。早期服务停止刻意保留拒绝规则，确认角色已解绑后才可 `nft delete table inet cdr_oss_imds`。如需撤回 OSS 内网回包，使用上文独立回滚步骤。不得清空全机规则或在角色仍在用时移除用户隔离。
+
+剩余：原任务的 CLI 下载与 OSS 上传需在符合 `AGENTS.md`、`SPEC.md` 的执行环境完成，届时使用原提交 ID 续交付，验证断连回滚和客户端 UI。当前网关机未接收图片字节；存储授权通过不等于生图入口已上线。

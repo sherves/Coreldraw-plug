@@ -1,0 +1,16 @@
+[Unit]
+Description=Allow established replies from ECS IMDS after Tailscale has installed its input chain
+Requires=cdr-oss-imds.service
+After=cdr-oss-imds.service network-online.target tailscaled.service
+PartOf=tailscaled.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStartPre=/usr/sbin/nft list chain inet cdr_oss_imds local_metadata
+ExecStart=/usr/sbin/iptables -w 5 -I INPUT 1 -i eth0 -s 100.100.100.200 -p tcp --sport 80 --dport 32768:60999 -m conntrack --ctstate ESTABLISHED --ctdir REPLY -m comment --comment cdr-oss-imds-replies -j ACCEPT
+ExecStop=/usr/sbin/iptables -w 5 -D INPUT -i eth0 -s 100.100.100.200 -p tcp --sport 80 --dport 32768:60999 -m conntrack --ctstate ESTABLISHED --ctdir REPLY -m comment --comment cdr-oss-imds-replies -j ACCEPT
+
+[Install]
+WantedBy=multi-user.target
