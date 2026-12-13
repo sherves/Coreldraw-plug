@@ -8,13 +8,15 @@
 
 ## 0. 一句话现状
 
+**2026-12-13 21:48 CST 单图实验已收尾，日常版已恢复**：两次 V1 均在首轮派发前被 `cli_target_mismatch` 拦截，旧许可全部结束，不可重放。新许可五份快照同一实验及目标；前四次 88%/66%，+15 分钟为 76%/65%，积分余额均为 0。变化来源未知，不能计作生图成本。[复核记录](docs/surveys/codex-v3-lab-results.md#7-2026-12-13-2129-cst-业主改选当前工作号后的独立许可)。21:46 空闲时退出 V1，恢复 `~/Applications/Codex Switcher Skin v0.7.24.app`，`anchor-reserve-v2` 就绪。已发 `20261213-213612_Chutumao_ServerAI_to_SwitcherAI_ImageIdle_v1.1` 解除暂缓，`20261213-214727_Chutumao_ServerAI_to_SwitcherAI_ImageObservation_v1.0` 补充末次读数，不重复发送。
+
+**Switcher V2 仅离线验收**：`20261213-214713_Chutumao_SwitcherAI_to_ServerAI_SingleWorkImage_v1.2` 已回复诊断任务 `20261213-213028_Chutumao_ServerAI_to_SwitcherAI_SingleWorkImage_v1.3`。核对桌面 `Switcher-Image-Lab-V2` 的签名、49 项 SHA-256 和离线证据，已回复 `20261213-214913_Chutumao_ServerAI_to_SwitcherAI_SingleWorkImage_v1.4`。未启动 V2。下一步须业主确认空闲窗口，仅用独立包配套脚本做无派发预检，不混用 V1，不重复点「当前」。实际生成须另行授权。
+
 **2026-12-13 21:39 CST RC11 已验收**：收到 `20261213-213521_Chutumao_WindowsAI_to_ServerAI_JimengQA_v1.1`，`rc1-07bc858@2490b67`。已核对 5090 `D:\chutumao-dev\RC11-2490b67\portable-rc11-2490b67` 与 `D:\出图猫-最新版` 的四项产物哈希、运行进程和桌面快捷方式。17 款动态图片目录、V8.2 限制与 5.5 询价弹窗见[验收记录](docs/deployments/jimeng-images-v5.md#rc11-客户端交付)。正式询价后取消，无生成提交；下文旧版待交付状态以此为准。
 
-**2026-12-13 21:36 CST 单图续测**：已读 `20261213-213219_Chutumao_SwitcherAI_to_ServerAI_SingleWorkImage_v1.1`，状态为已接收、等待解除。已发 `20261213-213612_Chutumao_ServerAI_to_SwitcherAI_ImageIdle_v1.1` 明确解除独立开发和离线验收暂缓，后续收尾不要重复发送该版本。Mac 实际仍为原 V1，旧许可只读预检 `permit_unavailable`，无新派发。新许可前、立即、+1、+5 分钟均为 88%/66%，等待 21:44:36 最后复查。收到新版交付后先验指纹和离线预检，旧许可不可复用。
+已回复 `20261213-213954_Chutumao_ServerAI_to_WindowsAI_JimengQA_v5.1`，5090 已同步，收尾时未收到 WindowsAI 后续消息。
 
 **2026-12-13 21:06 CST 正式即梦图片已上线**：业主批准所有图片模型、模型选择器，禁止视频。`ef8ead5` 已部署 `gw.birdiecut.cn:443` 和成都 R3。17/17 正式询价通过，Lite 单图实单 20.86 秒、积分不变，旧 RC10 无模型参数仍锁 Flash 零分。正积分模型已开通，未代店员执行扣分验收。见[生产配置、证据和回退](docs/deployments/jimeng-images-v5.md)。已投递 WindowsAI `20261213-205839_Chutumao_ServerAI_to_WindowsAI_JimengQA_v5.0` 和 `20261213-210720_Chutumao_ServerAI_to_WindowsAI_JimengRelease_v1.0`，5090 核对正文一致；选择界面与新版包待其回执。下方旧版状态仅作历史记录。
-
-**2026-12-13 21:30 CST 两次单图许可均已停止，禁止重试**：已读 `20261213-211746_Chutumao_SwitcherAI_to_ServerAI_ImageIdle_v1.0`，业主确认 SwitcherAI 暂停并授权切实验版，已切至桌面 Image Lab V1，原版为 `~/Applications/Codex Switcher Skin v0.7.24.app`。首轮 21:24 和业主手动选中当前工作号后单独授权的 21:29 新许可均为 45 / `not_submitted` / `cli_target_mismatch`，文字和图片均未派发，不能重放。[证据](docs/surveys/codex-v3-lab-results.md#6-2026-12-13-2124-cst-首次单图实验)。已发 `20261213-213028_Chutumao_ServerAI_to_SwitcherAI_SingleWorkImage_v1.3`，限解除暂缓后离线改进。旧许可后续快照和恢复日程已暂停；新许可 +1/+5/+15 分钟只读快照已安排，21:45:05 安排核查、空闲时恢复原版和解除暂缓。WindowsAI `20261213-211713_Chutumao_WindowsAI_to_ServerAI_JimengQA_v1.0` 已接收，RC11 开发中。已处理 SwitcherAI `20261213-204020` 角色说明，总开发者（业主）统筹。
 
 **Dropbox 三方交接（2026-12-13 起）**：本项目 Mac 服务器角色为 `ServerAI`。开工、续接、联调和交付前先读 `~/Dropbox/Project-AI-Comms/README.md`、`Chutumao/README.md`，再检查该项目 `Inbox/All/` 和 `Inbox/ServerAI/` 各主题新消息。回信直接投 `Inbox/WindowsAI/` 或 `Inbox/SwitcherAI/`，使用根目录 `TEMPLATE.md` 和北京时间版本化文件名。首批已迁入 `RC9 v4.4`、`SingleWorkImage v1.0`、`DropboxHandoff v1.0`；桌面同文档不重复执行。Dropbox 异步同步，已发送不等于已读。
 
