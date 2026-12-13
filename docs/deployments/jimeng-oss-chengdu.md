@@ -9,4 +9,21 @@
 
 控制台上传 `jobs/chutumao-check-7f3a92.png`（2×2 合成 PNG，75 字节）；同一对象匿名 GET 403，控制台生成的 300 秒签名 GET 200，响应标明 AES256，内容逐字节一致，SHA-256 `eee8f71c85a0bc539bcc183e7d1f16208632726a612c0039e7aaf89321b583ee`。保留该样本供后续核验过期删除。用已授权的列表核验，不能用匿名 403 判断对象是否存在。
 
-待办：独立成都执行环境落地后，只向专用角色绑定上述策略。当前 SDK 使用环境变量凭证提供者，需要短期 STS 注入与自动续期，不能只绑定实例角色就假定可用。验证限定前缀列举、越权拒绝、批量删除、600 秒 V4 签名、店员 Windows 直拉、即梦生成及断连回滚。以上控制台测试不等于执行器权限验收。
+## 2026-12-13 复测与发布 `e12eeff`
+
+业主首选复用现有成都服务器，不增加计算资源，门店从 OSS 直拉。现行 `AGENTS.md` 与 `SPEC.md` §2 仍要求国内网关机零图片字节。`dreamina-canvas 1.5.2` 只能下载到运行 CLI 的机器，不能指定 OSS 作为交付目的地。同机处理图片未启用，网络测试只交换元数据。
+
+### 内网
+
+- ECS 控制台与 IMDSv2 实测机型 `ecs.e-c1m1.large`、地域 `cn-chengdu`，历史文档的「轻量」是误称。ECS 角色列表接口返回 404；RAM 控制台 `ChutumaoJimengOssJobs` 无授权主体。原 75 字节样本在本次刷新列表时尚未满一天，仍可见。
+- 实例的 OSS 内网域名解析至 `100.115.155.11`–`100.115.155.18`。初始连接超时，`ts-input` 对非 Tailscale 流量的 CGNAT 丢包计数增加。对单个本机发起连接临时允许已建立连接的回包后，TLS 证书检查通过，匿名 `HEAD /` 获 `403 AliyunOSS` 和请求 ID。IMDSv2 也有同一冲突，仅临时核查机型、地域和角色绑定情况，规则已撤销。未打开元数据服务的持久例外。
+- 已安装并启用 [cdr-oss-internal.service](../../gateway-cn/deploy/cdr-oss-internal.service)，只允许 `eth0` 上上述 8 个源地址从 TCP 443 回复本机临时端口的已建立连接。未改动 `ts-input`、Tailscale 服务或路由。`systemd-analyze verify` 通过，实测停止后 INPUT 恢复原状，再次启动后 8/8 地址和内网桶域名的认证前 HEAD 均返回 403。此结果仅证明网络可达，不代表已授予读写权限。若 OSS 地址池、临时端口范围或规则顺序发生变化，重新核实后再调整。主机未重启验证。
+- 回滚：`systemctl disable --now cdr-oss-internal.service`，核对 `iptables -S INPUT` 无 `cdr-oss-chengdu-https` 标记、存量服务正常。不要清空防火墙或关闭全局 CGNAT 保护。
+
+### 生图与计费
+
+- 现有 CLI 的 `auth account` 成功、有可用积分，`canvas current` 可读可编辑。Seedream 5.0 Flash、16:9、2K 的 1/2/4 张 `--dry-run` 均通过，`sideEffects=[]`。仅校验参数；测试积分上限 1 不是实际报价。未发起生成。
+- 执行器新增每批提交前的 OSS 内网读写与删除预检；本机 22 项通过。模拟 HTTP 验证真实 SDK 列举、写、HEAD、批量删除的请求与回执；使用合成 STS 的 4 条 600 秒 V4 链接通过网关解析。尚未用真实 RAM 身份执行。执行器支持 `OSS_ECS_ROLE_NAME` 及 IMDSv2 自动续期，部署环境须能连通元数据服务。
+- 国内网关 67 项本机及目标机均通过，安装新版时可用 1228 MiB，检查无在途连接后原子交换 `release`，仅重启 `gateway-cn`，回滚目录 `/opt/gateway-cn/release-before-e12eeff`。公网鉴权 bootstrap 200/421 B、capabilities 200 且 `jimeng.enabled=false`；回环积分 200。Caddy 维护规则保留。`503` 加唯一的 `X-CDR-Submission: not-submitted` 表示此次未发单，其他异常不得自动重新购买。
+
+待验收：确定符合约束的执行位置后，只向专用角色绑定最小权限策略，实测限定前缀列举、越权拒绝、批量删除、600 秒 V4 签名、店员 Windows 直拉和断连回滚。确认积分预算后再做真实生成。
