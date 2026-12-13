@@ -8,6 +8,8 @@
 
 ## 0. 一句话现状
 
+**2026-12-13 21:58 CST 独立预检版待业主决定**：已收 `20261213-215703_Chutumao_SwitcherAI_to_ServerAI_SingleWorkImage_v1.3`，回执 `20261213-215847_Chutumao_ServerAI_to_SwitcherAI_SingleWorkImage_v1.6`。V2 启动器固定默认目录，外层改 `CODEX_HOME` 无效。建议先决定是否开发专用目录、仅合成身份的离线预检版；后续 `file` 模式会在本机私有目录明文缓存登录态，是否接受、本人官方登录及实际试单均另议。当前保留日常版。
+
 **2026-12-13 21:53 CST V2 现场预检已停止**：业主选定工作号后，仅执行一次 V2 预检，退出 45 / `cli_workspace_mismatch`，确认原生 CLI 工作区与目标不同。未向模型派发请求，未变更账号，已恢复日常版和保护策略。已发 `20261213-215349_Chutumao_ServerAI_to_SwitcherAI_SingleWorkImage_v1.5`，仅评估独立官方登录环境。待业主决定；勿重复选中、试单或改动登录。[现场证据](docs/surveys/codex-v3-lab-results.md#9-2026-12-13-2152-cst-v2-现场预检)。
 
 **2026-12-13 21:48 CST 单图实验已收尾，日常版已恢复**：两次 V1 均在首轮派发前被 `cli_target_mismatch` 拦截，旧许可全部结束，不可重放。新许可五份快照同一实验及目标；前四次 88%/66%，+15 分钟为 76%/65%，积分余额均为 0。变化来源未知，不能计作生图成本。[复核记录](docs/surveys/codex-v3-lab-results.md#7-2026-12-13-2129-cst-业主改选当前工作号后的独立许可)。21:46 空闲时退出 V1，恢复 `~/Applications/Codex Switcher Skin v0.7.24.app`，`anchor-reserve-v2` 就绪。已发 `20261213-213612_Chutumao_ServerAI_to_SwitcherAI_ImageIdle_v1.1` 解除暂缓，`20261213-214727_Chutumao_ServerAI_to_SwitcherAI_ImageObservation_v1.0` 补充末次读数，不重复发送。
