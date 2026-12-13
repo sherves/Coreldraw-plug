@@ -8,6 +8,8 @@
 
 ## 0. 一句话现状
 
+**2026-12-13 22:11 CST Switcher V3 离线任务结案**：已收 `20261213-220251_Chutumao_SwitcherAI_to_ServerAI_SingleWorkImage_v1.4` 及完成回执 `20261213-220906_Chutumao_SwitcherAI_to_ServerAI_SingleWorkImage_v1.5`，已回复 `20261213-221133_Chutumao_ServerAI_to_SwitcherAI_SingleWorkImage_v1.8`。ServerAI [独立复跑 16/16 通过](docs/surveys/codex-v3-lab-results.md#10-2026-12-13-2211-cst-v3-离线隔离验收)。只证明合成身份隔离；真实登录、出图和额度归属未验。按约定到此停止，后续现场入口与登录缓存需业主另行决定。
+
 **2026-12-13 22:01 CST 已发 Switcher V3 最小离线预检任务**：已收 `20261213-215703_Chutumao_SwitcherAI_to_ServerAI_SingleWorkImage_v1.3`，业主附条件批准主线相关工作。`20261213-220102_Chutumao_ServerAI_to_SwitcherAI_SingleWorkImage_v1.7` 取代等待决定的 v1.6。SPEC §4.2 要保护编程额度，测单图消耗前须确认目标工作区。V2 固定默认目录，故仅批准在临时沙箱中用合成身份验证独立 `CODEX_HOME`，核对匹配、拒绝、无回退及零派发证据后即停。此项不阻塞即梦、Nano 或 CDR 验收。未批准真实明文登录缓存、登录、切换、试单或生产接入。当前保留日常版。
 
 **2026-12-13 21:53 CST V2 现场预检已停止**：业主选定工作号后，仅执行一次 V2 预检，退出 45 / `cli_workspace_mismatch`，确认原生 CLI 工作区与目标不同。未向模型派发请求，未变更账号，已恢复日常版和保护策略。已发 `20261213-215349_Chutumao_ServerAI_to_SwitcherAI_SingleWorkImage_v1.5`，仅评估独立官方登录环境。待业主决定；勿重复选中、试单或改动登录。[现场证据](docs/surveys/codex-v3-lab-results.md#9-2026-12-13-2152-cst-v2-现场预检)。

@@ -99,3 +99,9 @@ ServerAI 核对 `~/Desktop/Switcher-Image-Lab-V2/` 严格签名、49 项文件�
 业主同意继续预检。确认无在途连接，核对程序签名、配套脚本和 CLI 指纹，切到独立 V2，版本接口返回 `single_work_image_v2 / connection-v2`。业主本人选定工作号，21:52:59 执行一次配套 `--single-work-image --dry-run`，返回 45、`ready=false`、`live_cli_identity_verified=false`、`cli_workspace_mismatch`。预检前后同一实验和目标，回执 `not_submitted`、未开始，文字请求、图片尝试、派发、提交、出图、切换和重试均为 0。
 
 工作区摘要比较先于工具校验。此次确认原生 CLI 与所选工作区不同，不能推断真实登录者，也不能判断图片工具是否注册。未申请正式许可。21:53 退出 V2，恢复日常版 `v0.7.24`，`127.0.0.1:18080` 正常监听，`anchor-reserve-v2` 就绪，工作路由可用，保护线 15%/10%。下一步评估与日常登录隔离的官方登录环境，不修改现有身份。
+
+## 10. 2026-12-13 22:11 CST V3 离线隔离验收
+
+ServerAI 核对 `~/Desktop/Switcher-Image-Lab-V3/` 的 6 项 SHA-256、固定 CLI 和 Rust 测试桥指纹，以及与 V2 相同的 5 个诊断定义。22:11:11 独立执行 `python3 -I -B preflight.py --offline`，16/16 通过，输出与 `results.txt` 逐字节一致，SHA-256 `7d78791be86189050881b5d8dc12ebcbf04bba1ca2dad72b312a9a7c2e609031`。
+
+合成日常身份 P 保持不变，实验 B 与目标 B 匹配，实验 P、工作区无法验证及缺工具均拒绝；另 12 例在 CLI 启动前拒绝。4 次沙箱检查及本地首包、3 次摘要检查、1 次模拟额度读取，许可申请、模型派发、图片提交均为 0，临时树已删除。仅验证临时独立目录的身份选择和隔离；未接入日常服务，不能据此判断真实订阅消耗。按授权到此停止。
