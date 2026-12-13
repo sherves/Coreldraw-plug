@@ -1,0 +1,28 @@
+[Unit]
+Description=Loopback Dreamina integration gateway for Windows QA
+Requires=cdr-jimeng-http.socket
+After=cdr-jimeng-http.socket gateway-cn.service
+
+[Service]
+User=gateway-cn
+Group=gateway-cn
+WorkingDirectory=/opt/cdr-jimeng/gateway-qa
+LoadCredential=executor:/etc/cdr/jimeng/executor
+LoadCredential=staff-digest:/etc/cdr/jimeng/staff-digest
+EnvironmentFile=/etc/cdr/jimeng/qa.env
+ExecStart=/opt/gateway-cn/venv/bin/python -B -m uvicorn deploy.jimeng_qa:create_qa --factory --host 127.0.0.1 --port 18002 --workers 1 --no-access-log --no-proxy-headers
+NoNewPrivileges=yes
+UMask=0077
+ProtectSystem=strict
+ProtectHome=yes
+InaccessiblePaths=/var/lib/gateway-cn
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_UNIX AF_INET
+IPAddressDeny=any
+IPAddressAllow=127.0.0.1
+LimitCORE=0
+MemoryMax=160M
+TasksMax=24
+Restart=on-failure
+RestartSec=5

@@ -13,6 +13,8 @@ from .dreamina_service import DreaminaError, DreaminaTimeout
 from .sub_vault import valid_dns_name
 
 MAX_METADATA_BYTES = 24 * 1024
+LOCAL_SOCKET = "/run/cdr-jimeng-http.sock"
+LOCAL_EXECUTOR = "unix:" + LOCAL_SOCKET
 OSS_HOST = re.compile(r"[a-z0-9][a-z0-9-]{1,61}[a-z0-9]\.oss-cn-[a-z0-9]+(?:-[a-z0-9]+)*\.aliyuncs\.com")
 SIGNATURE_FIELDS = {
     "x-oss-signature-version", "x-oss-credential", "x-oss-date", "x-oss-expires", "x-oss-signature",
@@ -47,6 +49,8 @@ class DreaminaOssConfig(BaseModel):
     @field_validator("executor_url")
     @classmethod
     def validate_executor_url(cls, value: str) -> str:
+        if value == LOCAL_EXECUTOR:
+            return value
         _https_url(value)
         if "?" in value:
             raise ValueError("executor URL must have a fixed path without a query")
@@ -112,6 +116,11 @@ class DreaminaOssService:
         self.timeout = config.timeout_seconds
         self.slots = asyncio.Semaphore(max_concurrent)
 
+    def transport(self) -> httpx.AsyncHTTPTransport | None:
+        if self.config.executor_url == LOCAL_EXECUTOR:
+            return httpx.AsyncHTTPTransport(uds=LOCAL_SOCKET, retries=0, trust_env=False)
+        return None
+
     async def generate(
         self, client: httpx.AsyncClient, prompt: str, aspect_ratio: str, n: int,
     ) -> list[str]:
@@ -139,7 +148,8 @@ class DreaminaOssService:
         self, client: httpx.AsyncClient, prompt: str, aspect_ratio: str, n: int,
     ) -> bytearray:
         async with client.stream(
-            "POST", self.config.executor_url, follow_redirects=False,
+            "POST", "http://localhost/generate" if self.config.executor_url == LOCAL_EXECUTOR
+            else self.config.executor_url, follow_redirects=False,
             headers={"Authorization": f"Bearer {self.bearer}", "Accept": "application/json"},
             json={"prompt": prompt, "aspect_ratio": aspect_ratio, "n": n},
         ) as response:

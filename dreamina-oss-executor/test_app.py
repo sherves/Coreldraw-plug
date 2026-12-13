@@ -2,7 +2,9 @@ import asyncio
 import hashlib
 import json
 import os
+import socket
 import struct
+import sys
 import threading
 import zlib
 from datetime import datetime, timedelta, timezone
@@ -70,7 +72,7 @@ def executor(monkeypatch):
     submission = {}
     paths = []
 
-    def cli(_, args, seconds, run):
+    def cli(settings, args, seconds, run):
         assert seconds in (35, 125)
         run.remaining()
         if args[0] == "node":
@@ -80,7 +82,8 @@ def executor(monkeypatch):
         if args[0] == "operation":
             return {"operationRef": submission["id"], "state": "succeeded", "submissionOutcome": "accepted",
                     "resources": [
-                {"resourceId": f"resource-{index}", "state": "succeeded", "format": "jpeg"}
+                {"resourceId": f"resource-{index}", "state": "succeeded", "format": "jpeg",
+                 "sourceProjectId": settings.project}
                 for index in range(submission["count"])
             ]}
         path = Path(args[args.index("--output") + 1])
@@ -143,7 +146,43 @@ def test_recovery_never_submits_again_or_damages_first_delivery(executor, monkey
     assert len(recovered) == 4 and len(storage.objects) == 8 and len(attempts) == 1
 
 
-@pytest.mark.parametrize("case", ["running", "failed_resource", "wrong_canvas", "wrong_id", "wrong_count"])
+@pytest.mark.parametrize("failure", ["once", "persistent", "submit", "cancel"])
+def test_read_retry_only_for_the_same_confirmed_resource(executor, monkeypatch, failure):
+    config, storage, _ = executor
+    original = app.cli_json
+    calls = []
+
+    def cli(settings, args, seconds, run):
+        calls.append(args)
+        if failure == "submit":
+            raise TimeoutError()
+        if args[0] == "resource" and (len(calls) == 3 or failure == "persistent"):
+            path = Path(args[-1])
+            assert not path.exists()
+            path.write_bytes(b"partial")
+            if failure == "cancel":
+                run.cancelled.set()
+            raise app.DownloadFailed()
+        return original(settings, args, seconds, run)
+
+    monkeypatch.setattr(app, "cli_json", cli)
+    job = app.Job(**(JOB | {"n": 1}))
+    if failure == "once":
+        assert len(app.generate(config, job)) == 1
+    else:
+        with pytest.raises({"submit": TimeoutError, "cancel": app.JobCancelled,
+                            "persistent": app.DownloadFailed}[failure]):
+            app.generate(config, job)
+        assert not storage.objects
+    assert sum(args[0] == "node" for args in calls) == 1
+    if failure in ("once", "persistent"):
+        assert len(calls) == 4 and calls[2] == calls[3]
+    else:
+        assert len(calls) == (1 if failure == "submit" else 3)
+
+
+@pytest.mark.parametrize("case", ["running", "failed_resource", "wrong_canvas", "wrong_id", "wrong_count",
+                                  "missing_canvas", "missing_acceptance"])
 def test_bad_receipt_stops_before_any_download(executor, monkeypatch, case):
     config, storage, paths = executor
     original = app.cli_json
@@ -160,6 +199,10 @@ def test_bad_receipt_stops_before_any_download(executor, monkeypatch, case):
                 result["resources"][-1]["sourceProjectId"] = "another"
             elif case == "wrong_id":
                 result["operationRef"] = str(app.uuid4())
+            elif case == "missing_canvas":
+                del result["resources"][0]["sourceProjectId"]
+            elif case == "missing_acceptance":
+                del result["submissionOutcome"]
             else:
                 result["resources"].pop()
         return result
@@ -168,6 +211,64 @@ def test_bad_receipt_stops_before_any_download(executor, monkeypatch, case):
     with pytest.raises(RuntimeError):
         app.generate(config, app.Job(**JOB))
     assert not storage.uploaded and not paths
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux systemd seqpacket channel")
+@pytest.mark.parametrize("case", ["success", "disconnect", "mismatch", "invalid_hash"])
+def test_separate_cli_account(executor, tmp_path, monkeypatch, case):
+    from dataclasses import replace
+    import cli_channel
+
+    monkeypatch.chdir(tmp_path)
+    cfg, storage, paths = executor
+    cfg = replace(cfg, project=str(app.uuid4()), model=cli_channel.FLASH, credit_ceiling=0, cli_socket="cli.sock")
+    broker = app.CliSettings(cfg.cli, cfg.profile, str(app.uuid4()) if case == "mismatch" else cfg.project, cfg.model)
+    original = app.cli_json
+    calls, failures = [], []
+
+    def cli(settings, args, *rest):
+        assert settings is broker
+        calls.append(args[0])
+        if args[0] == "node":
+            assert args[args.index("--credit-ceiling") + 1] == "0"
+        receipt = original(settings, args, *rest)
+        if case == "invalid_hash" and args[0] == "resource":
+            receipt["sha256"] = "0" * 64
+        return receipt
+
+    monkeypatch.setattr(app, "cli_json", cli)
+    with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as server:
+        server.bind(cfg.cli_socket)
+        server.listen()
+        server.settimeout(3)
+
+        def serve():
+            try:
+                with server.accept()[0] as peer:
+                    cli_channel.serve_one(peer, broker)
+            except Exception as exc:
+                failures.append(type(exc))
+
+        thread = threading.Thread(target=serve)
+        thread.start()
+        run = app.JobRun(cfg)
+        if case == "disconnect":
+            storage.after_upload = run.cancelled.set
+        if case == "success":
+            assert len(app.generate(cfg, app.Job(**JOB), run)) == 4
+        else:
+            with pytest.raises((app.JobCancelled, RuntimeError)):
+                app.generate(cfg, app.Job(**JOB), run)
+        thread.join(4)
+        assert not thread.is_alive()
+    assert not any(path.parent.exists() for path in paths)
+    if case == "success":
+        assert not failures and len(storage.objects) == 4
+        assert calls == ["node", "operation"] + ["resource"] * 4
+    else:
+        assert not storage.objects
+        assert calls == ([] if case == "mismatch" else ["node", "operation", "resource"])
+        assert len(storage.deleted) == (1 if case == "disconnect" else 0)
 
 
 def test_role_session_refresh_and_fail_before_billable_call(monkeypatch):

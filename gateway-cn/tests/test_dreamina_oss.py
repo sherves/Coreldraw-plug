@@ -121,6 +121,7 @@ def test_enabled_oss_without_service_bearer_fails_closed(oss_gateway, monkeypatc
 
 
 @pytest.mark.parametrize("destination", [
+    "unix:/tmp/other.sock", "unix:/run/cdr-jimeng-http.sock?x=1",
     "http://executor.example.invalid/v1/generate", "https://127.0.0.1/v1/generate",
     "https://executor.example.invalid:8443/v1/generate", "https://executor.example.invalid@other.invalid/path",
     "https://executor.example.invalid/v1/generate?next=other", "https://executor.example.invalid/v1/../media",
@@ -129,6 +130,46 @@ def test_enabled_oss_without_service_bearer_fails_closed(oss_gateway, monkeypatc
 def test_invalid_executor_destination_is_rejected(oss_gateway, destination):
     with pytest.raises(RuntimeError, match="cannot load gateway config"):
         oss_gateway(None, dreamina_oss_executor={"executor_url": destination, "download_host": OSS_HOST})
+
+
+def test_local_executor_uses_only_the_private_unix_socket(configured_gateway, monkeypatch, tmp_path):
+    import socket
+    import threading
+    from app import dreamina_oss
+
+    _, path, tokens, config = configured_gateway
+    config["dreamina_oss_executor"] = {"executor_url": dreamina_oss.LOCAL_EXECUTOR, "download_host": OSS_HOST}
+    path.write_text(json.dumps(config))
+    monkeypatch.setenv("GATEWAY_CN_DREAMINA_OSS_EXECUTOR_BEARER", EXECUTOR_TOKEN)
+    monkeypatch.chdir(tmp_path)
+    sock = "local.sock"
+    monkeypatch.setattr(dreamina_oss, "LOCAL_SOCKET", sock)
+    received = []
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as server:
+        server.bind(sock)
+        server.listen()
+        server.settimeout(3)
+
+        def respond():
+            with server.accept()[0] as conn:
+                conn.settimeout(3)
+                stream = conn.makefile("rb")
+                received.append(stream.readline().strip())
+                headers = dict(line.strip().split(b": ", 1) for line in iter(stream.readline, b"\r\n"))
+                received.append(headers[b"Authorization"])
+                received.append(json.loads(stream.read(int(headers[b"Content-Length"]))))
+                conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n"
+                             + json.dumps({"image_urls": [signed_link()]}).encode())
+                stream.close()
+
+        thread = threading.Thread(target=respond)
+        thread.start()
+        with TestClient(create_app(path)) as client:
+            response = client.post(ROUTE, headers=bearer(tokens[0]), json={"prompt": "art"})
+        thread.join(4)
+    assert response.status_code == 200
+    assert received == [b"POST /generate HTTP/1.1", b"Bearer " + EXECUTOR_TOKEN.encode(),
+                        {"prompt": "art", "aspect_ratio": "1:1", "n": 1}]
 
 
 @pytest.mark.parametrize("invalid", [

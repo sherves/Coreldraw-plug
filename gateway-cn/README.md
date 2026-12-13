@@ -85,7 +85,7 @@ server {
 
 ### 私有 OSS 元数据接入
 
-`dreamina_oss_executor` 缺省为 `null`。接入时由协调者在受保护配置中填入固定任务地址 `executor_url` 和精确的公网桶主机名 `download_host`，并通过受保护环境变量 `GATEWAY_CN_DREAMINA_OSS_EXECUTOR_BEARER` 注入独立服务口令。任务地址使用带有效 TLS 证书的 DNS 主机名和 HTTPS 443 端口。`download_host` 的格式为 `<bucket>.oss-cn-<region>.aliyuncs.com`。缺少执行器口令时，生成端点返回 `503`。
+`dreamina_oss_executor` 缺省为 `null`。接入时由协调者在受保护配置中填入固定任务地址 `executor_url` 和精确的公网桶主机名 `download_host`，并通过受保护环境变量 `GATEWAY_CN_DREAMINA_OSS_EXECUTOR_BEARER` 注入独立服务口令。异机地址使用有效 TLS 证书和 HTTPS 443 端口；成都同机仅接受精确值 `unix:/run/cdr-jimeng-http.sock`，强制 httpx UDS、固定 `/generate`、不重试。`download_host` 的格式为 `<bucket>.oss-cn-<region>.aliyuncs.com`。缺少执行器口令时，生成端点返回 `503`。
 
 国内网关用执行器口令发送 `POST` 到上述固定任务地址，请求 JSON 为 `{"prompt":"红金促销底纹","aspect_ratio":"16:9","n":4}`。执行器以 `200` 返回 `{"image_urls":[…]}`，张数与请求一致。网关按 OSS 对象键去重，核对 HTTPS 主机、OSS V4 签名字段和最长 600 秒的有效期，将原链接与 `image_origin: "oss"` 返回店员。执行器响应只接受未压缩的 `application/json`，上限 24 KiB，禁止重定向。请求不受支持、执行器繁忙、超时分别返回 `422`、`429`、`504`，其它执行器故障返回 `502`。
 
@@ -93,7 +93,7 @@ server {
 
 执行器在提交前检查 OSS 内网读写与清理权限。仅当受信执行器返回 `503` 且响应头 `X-CDR-Submission` 唯一且值为 `not-submitted` 时，网关才把这类存储拒绝以同样的状态码和标记告知客户端。其他执行器 `503` 归一为无标记 `502`。不向客户端透传上游错误正文。公网维护页的 `503` 不能当成上述明确拒绝。
 
-执行器需要单独的中国区运行环境，与私有 OSS 桶同地域。它负责 CLI 登录态、专用画布、模型权限、临时磁盘和 OSS 角色授权。流程为创建生图任务、等待完成、按成功资源 ID 下载到仅服务账号可访问的临时目录、通过 `oss-cn-<region>-internal.aliyuncs.com` 上传到私有桶，然后用公网桶地址签发 600 秒的 V4 GET URL。使用 ASCII 对象键，例如 `jobs/<任务标识>/1.png`，签名所需请求头限于客户端会自动发送的 `Host`。临时文件在完成、失败或取消后清理，部分上传的对象由执行器回收。执行器每 5 分钟主动扫描并删除满 23 小时的对象，桶的 1 天生命周期兜底。 [执行器部署和清理说明](../dreamina-oss-executor/README.md) · [OSS 生命周期执行时点](https://www.alibabacloud.com/help/en/oss/analysis-of-the-reasons-why-the-oss-configuration-file-does-not-take-effect-after-its-lifecycle)
+执行器与私有 OSS 桶同地域，成都 ECS 上采用隔离服务。它负责 CLI 登录态、专用画布、模型权限、临时文件和 OSS 角色授权。流程为创建生图任务、等待完成、按成功资源 ID 下载到仅服务账号可访问的临时目录、通过 `oss-cn-<region>-internal.aliyuncs.com` 上传到私有桶，然后用公网桶地址签发 600 秒的 V4 GET URL。使用 ASCII 对象键，例如 `jobs/<任务标识>/1.png`，签名所需请求头限于客户端会自动发送的 `Host`。临时文件在完成、失败或取消后清理，部分上传的对象由执行器回收。执行器每 5 分钟主动扫描并删除满 23 小时的对象，桶的 1 天生命周期兜底。 [执行器部署和清理说明](../dreamina-oss-executor/README.md) · [OSS 生命周期执行时点](https://www.alibabacloud.com/help/en/oss/analysis-of-the-reasons-why-the-oss-configuration-file-does-not-take-effect-after-its-lifecycle)
 
 以下是仓库核查过的 `dreamina-canvas` 1.5.2 接口，供独立执行环境复用。部署时使用参数数组调用，`DREAMINA_CLI`、`DREAMINA_PROFILE`、`DREAMINA_PROJECT`、`DREAMINA_MODEL` 和临时路径由该环境配置。 [即梦 CLI 命令核查](../docs/surveys/dreamina-cli.md)
 
@@ -110,7 +110,7 @@ server {
   resource download "$DREAMINA_RESOURCE_ID" --project-id "$DREAMINA_PROJECT" --output "$DREAMINA_TEMP_FILE"
 ```
 
-提交时持久记录提交 ID，并用返回的 `data.submission.submitId` 核对关联。等待超时或退出码 `20` 时用 `operation status` 查询同一提交。完成结果使用 `data.resources[].resourceId` 和资源状态，下载回执提供 `path`、`size`、`sha256`。执行器需在线核实实际账号的 `--count 2/4`、完成态资源、临时文件校验、内网上传和门店直拉。当前交付的是网关接入契约，独立执行器及其登录态、OSS 授权和可信下载主机仍待协调者接入。
+提交时记录提交 ID，并用返回的 `data.submission.submitId` 核对关联。等待超时或退出码 `20` 时用 `operation status` 查询同一提交。完成结果使用 `data.resources[].resourceId` 和资源状态，下载回执提供 `path`、`size`、`sha256`。四张真实候选已验证，[联调入口](../docs/deployments/jimeng-oss-chengdu.md) 仅限回环，正式域名仍然关闭即梦。
 
 ### Bootstrap 载荷 v1
 

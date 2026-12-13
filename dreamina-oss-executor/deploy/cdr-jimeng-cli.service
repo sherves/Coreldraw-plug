@@ -1,0 +1,29 @@
+[Unit]
+Description=Dreamina Flash CLI (zero credits; no OSS credentials)
+Requires=cdr-jimeng-cli.socket
+After=cdr-jimeng-cli.socket network-online.target cdr-oss-imds.service
+
+[Service]
+User=gateway-cn
+Group=gateway-cn
+WorkingDirectory=/opt/cdr-jimeng/current
+EnvironmentFile=/etc/cdr/jimeng/flash.env
+Environment=HOME=/var/lib/gateway-cn
+ExecStart=/opt/cdr-oss-check/venv/bin/python -B -m cli_channel
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/gateway-cn/.config /var/lib/gateway-cn/.local
+InaccessiblePaths=/var/lib/gateway-cn/config
+TemporaryFileSystem=/tmp:rw,nosuid,nodev,noexec,size=48M,mode=1777
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+IPAddressDeny=100.100.100.200
+PrivateDevices=yes
+LimitCORE=0
+LimitFSIZE=32M
+TasksMax=48
+MemoryMax=320M
+Nice=8
+Restart=on-failure
+RestartSec=3

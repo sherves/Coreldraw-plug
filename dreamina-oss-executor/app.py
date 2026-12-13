@@ -11,11 +11,12 @@ import signal
 import subprocess
 import tempfile
 import time
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, closing
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from threading import Event, Lock
+from typing import Callable
 from uuid import UUID, uuid4
 
 import alibabacloud_oss_v2 as oss
@@ -44,7 +45,7 @@ FORMATS = {
 
 class Job(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
-    prompt: str = Field(min_length=1, max_length=2000)
+    prompt: str = Field(min_length=1, max_length=2000, pattern=r"^[^\x00]+$")
     aspect_ratio: str = Field(pattern=r"^(1:1|4:3|3:4|16:9|9:16|3:2|2:3|21:9)$")
     n: int = Field(default=1, strict=True)
 
@@ -86,16 +87,21 @@ def storage_credentials():
 
 
 @dataclass(frozen=True)
-class Settings:
+class CliSettings:
     cli: Path
     profile: str
     project: str
     model: str
+
+
+@dataclass(frozen=True)
+class Settings(CliSettings):
     bucket: str
     region: str
     credit_ceiling: int
     token: bytes = field(repr=False)
     credentials: oss.credentials.CredentialsProvider = field(default_factory=storage_credentials, repr=False)
+    cli_socket: str | None = None
 
     @classmethod
     def from_environment(cls):
@@ -104,6 +110,7 @@ class Settings:
             str(UUID(os.environ["DREAMINA_PROJECT"])), os.environ["DREAMINA_MODEL"],
             os.environ["OSS_BUCKET"], os.environ["OSS_REGION"], int(os.environ["DREAMINA_CREDIT_CEILING"]),
             Path(os.environ["EXECUTOR_BEARER_FILE"]).read_bytes().strip(),
+            cli_socket=os.environ.get("DREAMINA_CLI_SOCKET"),
         )
         if not (
             config.cli.is_absolute() and config.cli.is_file()
@@ -112,6 +119,7 @@ class Settings:
             and not config.region.endswith("-internal")
             and re.fullmatch(r"[!-~]{32,512}", config.token.decode("ascii"))
             and config.credit_ceiling >= 0
+            and (config.cli_socket is None or (config.cli_socket.startswith("/") and config.credit_ceiling == 0))
         ):
             raise RuntimeError("Invalid executor configuration")
         return config
@@ -135,6 +143,10 @@ class StorageUnavailable(Exception):
     """Only raised before any potentially billable CLI invocation."""
 
 
+class DownloadFailed(RuntimeError):
+    """Generic read failure for an existing resource, never a submission failure."""
+
+
 def delete_objects(client: oss.Client, bucket: str, keys: list[str]) -> None:
     result = client.delete_multiple_objects(oss.DeleteMultipleObjectsRequest(
         bucket=bucket, delete=oss.Delete(objects=[oss.DeleteObject(key=key) for key in keys], quiet=False),
@@ -145,14 +157,15 @@ def delete_objects(client: oss.Client, bucket: str, keys: list[str]) -> None:
 
 @dataclass
 class JobRun:
-    config: Settings
+    config: CliSettings
     deadline: float = field(default_factory=lambda: time.monotonic() + JOB_TIMEOUT)
     cancelled: Event = field(default_factory=Event)
     upload: oss.Client | None = None
     keys: list[str] = field(default_factory=list)
+    disconnected: Callable[[], bool] | None = None
 
     def remaining(self) -> float:
-        if self.cancelled.is_set():
+        if self.cancelled.is_set() or (self.disconnected and self.disconnected()):
             raise JobCancelled()
         remaining = self.deadline - time.monotonic()
         if remaining <= 0:
@@ -169,7 +182,7 @@ class JobRun:
                 self.keys.clear()
 
 
-def cli_json(config: Settings, arguments: list[str], seconds: float, run: JobRun) -> dict:
+def cli_json(config: CliSettings, arguments: list[str], seconds: float, run: JobRun) -> dict:
     deadline = time.monotonic() + min(seconds, run.remaining())
     environment = {key: os.environ[key] for key in ("HOME", "PATH", "LANG") if key in os.environ}
     with tempfile.TemporaryFile() as output:
@@ -196,6 +209,10 @@ def cli_json(config: Settings, arguments: list[str], seconds: float, run: JobRun
                     pass
                 raise
         run.remaining()
+        if returncode:
+            LOGGER.warning("Dreamina CLI stage=%s exit=%d", arguments[0], returncode)
+        if returncode == 1 and arguments[:2] == ["resource", "download"]:
+            raise DownloadFailed("Existing resource unavailable")
         if returncode == 20:
             raise TimeoutError()
         if returncode:
@@ -211,22 +228,29 @@ def cli_json(config: Settings, arguments: list[str], seconds: float, run: JobRun
 
 
 def check_image(path: Path, result: dict, resource: str) -> tuple[str, str]:
-    media = result.get("contentType")
-    if result.get("resourceId") != resource or not path.is_file() or path.is_symlink():
+    if not path.is_file() or path.is_symlink():
         raise RuntimeError("Dreamina did not return the expected original")
-    size = path.stat().st_size
+    with path.open("rb") as image:
+        return check_stream(image, result, resource)
+
+
+def check_stream(image, result: dict, resource: str) -> tuple[str, str]:
+    if result.get("resourceId") != resource:
+        raise RuntimeError("Unexpected Dreamina resource")
+    size = os.fstat(image.fileno()).st_size
     if not 12 <= size <= MAX_IMAGE_BYTES or result.get("size") != size:
         raise RuntimeError("Dreamina file size is invalid")
-    with path.open("rb") as image:
-        header = image.read(12)
-        detected = next((kind for kind, (extension, prefix) in FORMATS.items()
-                         if header.startswith(prefix) and (extension != "webp" or header[8:] == b"WEBP")), None)
-        if detected is None or media not in (None, detected):
-            raise RuntimeError("Unexpected Dreamina image format")
-        image.seek(0)
-        if hashlib.file_digest(image, "sha256").hexdigest() != result.get("sha256"):
-            raise RuntimeError("Dreamina file checksum does not match")
-        check_container(image, detected)
+    image.seek(0)
+    header = image.read(12)
+    detected = next((kind for kind, (extension, prefix) in FORMATS.items()
+                     if header.startswith(prefix) and (extension != "webp" or header[8:] == b"WEBP")), None)
+    if detected is None or result.get("contentType") not in (None, detected):
+        raise RuntimeError("Unexpected Dreamina image format")
+    image.seek(0)
+    if hashlib.file_digest(image, "sha256").hexdigest() != result.get("sha256"):
+        raise RuntimeError("Dreamina file checksum does not match")
+    check_container(image, detected)
+    image.seek(0)
     return detected, FORMATS[detected][0]
 
 
@@ -264,20 +288,23 @@ def storage_preflight(config: Settings, run: JobRun) -> oss.Client:
 def generate(config: Settings, job: Job, run: JobRun | None = None) -> list[str]:
     run = run if run is not None else JobRun(config)
     run.upload = storage_preflight(config, run)
-    submit_id = str(uuid4())
+    return publish(config, str(uuid4()), job.n, run, job)
+
+
+def submit(config: CliSettings, job: Job, submit_id: str, run: JobRun) -> None:
     project = ["--project-id", config.project]
+    ceiling = config.credit_ceiling if isinstance(config, Settings) else 0
     # A lost response can be investigated by operation ID without recording the prompt or links.
     LOGGER.info("Dreamina submission attempt id=%s count=%d", submit_id, job.n)
     submission = cli_json(config, [
         "node", "create", "image", *project, "--mode", "t2i", "--model", config.model,
         "--ratio", job.aspect_ratio, "--resolution", "2K", "--count", str(job.n),
-        f"--prompt={job.prompt}", "--credit-ceiling", str(config.credit_ceiling),
+        f"--prompt={job.prompt}", "--credit-ceiling", str(ceiling),
         "--submit-id", submit_id, "--run",
     ], 35, run)
     receipt = submission.get("submission", {})
     if receipt.get("submitId") != submit_id or receipt.get("state") != "accepted":
         raise RuntimeError("Dreamina did not confirm the requested task ID")
-    return deliver(config, submit_id, job.n, run)
 
 
 def deliver(config: Settings, submit_id: str, count: int, run: JobRun | None = None) -> list[str]:
@@ -287,20 +314,23 @@ def deliver(config: Settings, submit_id: str, count: int, run: JobRun | None = N
     if run is None:
         run = JobRun(config)
         run.upload = storage_preflight(config, run)
-    upload = run.upload
-    if upload is None or run.keys:
-        raise RuntimeError("Expected an unused, preflighted delivery")
+    return publish(config, submit_id, count, run, None)
+
+
+def local_originals(config: CliSettings, submit_id: str, count: int, run: JobRun, job: Job | None):
+    if job is not None:
+        submit(config, job, submit_id, run)
     project = ["--project-id", config.project]
     completed = cli_json(config, [
         "operation", "wait", submit_id, *project, "--timeout", "120s", "--interval", "5s",
     ], 125, run)
     resources = completed.get("resources", [])
     if (completed.get("operationRef") != submit_id or completed.get("state") != "succeeded"
-            or completed.get("submissionOutcome", "accepted") != "accepted"
+            or completed.get("submissionOutcome") != "accepted"
             or not isinstance(resources, list) or len(resources) != count):
         raise RuntimeError("Dreamina operation incomplete")
     if any(not isinstance(item, dict) or item.get("state") != "succeeded"
-           or item.get("sourceProjectId") not in (None, config.project) for item in resources):
+           or item.get("sourceProjectId") != config.project for item in resources):
         raise RuntimeError("Invalid Dreamina source or unsuccessful candidate")
     ids = [resource["resourceId"] for resource in resources]
     if any(not isinstance(value, str) or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,159}", value) for value in ids):
@@ -308,28 +338,55 @@ def deliver(config: Settings, submit_id: str, count: int, run: JobRun | None = N
     if len(set(ids)) != count:
         raise RuntimeError("Duplicate Dreamina resource IDs")
 
+    with tempfile.TemporaryDirectory(prefix="cdr-jimeng-") as temp:
+        for index, resource in enumerate(ids, 1):
+            path = Path(temp) / f"{index}.image"
+            args = ["resource", "download", resource, *project, "--output", str(path)]
+            try:
+                result = cli_json(config, args, 35, run)
+            except (DownloadFailed, TimeoutError):
+                path.unlink(missing_ok=True)
+                if run.remaining() < 5:
+                    raise
+                LOGGER.warning("Retrying original download id=%s index=%s", submit_id, index)
+                run.cancelled.wait(0.5)
+                run.remaining()
+                result = cli_json(config, args, 35, run)
+            run.remaining()
+            if path.is_symlink() or not path.is_file() or result.get("resourceId") != resource:
+                raise RuntimeError("Unexpected Dreamina download")
+            with path.open("rb") as image:
+                path.unlink()
+                yield image, result, resource
+
+
+def publish(config: Settings, submit_id: str, count: int, run: JobRun, job: Job | None) -> list[str]:
+    upload = run.upload
+    if upload is None or run.keys:
+        raise RuntimeError("Expected an unused, preflighted delivery")
     run.remaining()
+    source = local_originals
+    if config.cli_socket is not None:
+        from cli_channel import remote_originals
+        source = remote_originals
     signing = config.oss_client(internal=False)
     # A failed recovery must never roll back objects still in use by an earlier delivery.
     delivery_id = uuid4()
     try:
-        with tempfile.TemporaryDirectory(prefix="cdr-jimeng-") as temp:
-            for index, resource in enumerate(ids, 1):
-                path = Path(temp) / f"{index}.image"
-                result = cli_json(config, ["resource", "download", resource, *project, "--output", str(path)],
-                                  35, run)
+        with closing(source(config, submit_id, count, run, job)) as images:
+            for index, (image, result, resource) in enumerate(images, 1):
                 run.remaining()
-                media, extension = check_image(path, result, resource)
+                media, extension = check_stream(image, result, resource)
                 key = f"{JOB_PREFIX}{delivery_id}/{index}.{extension}"
-                with path.open("rb") as image:
-                    run.remaining()
-                    # Record even an ambiguous PUT that stores the object before raising.
-                    run.keys.append(key)
-                    upload.put_object(oss.PutObjectRequest(
-                        bucket=config.bucket, key=key, body=image, content_type=media,
-                        content_length=path.stat().st_size, cache_control="private, no-store",
-                    ))
-                path.unlink()
+                run.remaining()
+                # Record even an ambiguous PUT that stores the object before raising.
+                run.keys.append(key)
+                upload.put_object(oss.PutObjectRequest(
+                    bucket=config.bucket, key=key, body=image, content_type=media,
+                    content_length=result["size"], cache_control="private, no-store",
+                ))
+        if len(run.keys) != count:
+            raise RuntimeError("Incomplete delivery")
         links = []
         for key in run.keys:
             run.remaining()

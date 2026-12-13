@@ -1,0 +1,22 @@
+https://:18443 {
+	bind 127.0.0.1
+	@existing {
+		host gw.birdiecut.cn
+		path /api/v1/bootstrap /api/v1/jimeng/credit
+	}
+	handle @existing {
+		reverse_proxy 127.0.0.1:18000
+	}
+	@qa {
+		host gw.birdiecut.cn
+		path /api/v1/capabilities /api/v1/jimeng/generate
+	}
+	handle @qa {
+		reverse_proxy 127.0.0.1:18002 {
+			transport http {
+				response_header_timeout 300s
+			}
+		}
+	}
+	respond 404
+}

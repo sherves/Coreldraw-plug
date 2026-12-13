@@ -1,0 +1,12 @@
+[Unit]
+Description=Local gateway to Dreamina executor (no TCP listener)
+
+[Socket]
+ListenStream=/run/cdr-jimeng-http.sock
+SocketUser=gateway-cn
+SocketMode=0600
+RemoveOnStop=yes
+Backlog=8
+
+[Install]
+WantedBy=sockets.target

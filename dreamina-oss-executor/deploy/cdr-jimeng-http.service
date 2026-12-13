@@ -1,0 +1,37 @@
+[Unit]
+Description=Dreamina OSS delivery (Chengdu intranet only)
+Requires=cdr-jimeng-http.socket cdr-jimeng-cli.socket cdr-oss-imds.service
+Wants=network-online.target cdr-oss-internal.service cdr-oss-imds-replies.service
+After=network-online.target cdr-jimeng-http.socket cdr-jimeng-cli.socket cdr-oss-imds.service cdr-oss-internal.service cdr-oss-imds-replies.service
+
+[Service]
+User=cdr-oss-check
+Group=cdr-oss-check
+WorkingDirectory=/opt/cdr-jimeng/current
+EnvironmentFile=/etc/cdr/jimeng/flash.env
+EnvironmentFile=/etc/cdr/jimeng/oss.env
+Environment=DREAMINA_CLI_SOCKET=/run/cdr-jimeng-cli.sock
+LoadCredential=executor:/etc/cdr/jimeng/executor
+Environment=EXECUTOR_BEARER_FILE=%d/executor
+ExecStart=/opt/cdr-oss-check/venv/bin/python -B -m uvicorn app:create_app --factory --fd 3 --workers 1 --no-access-log --no-proxy-headers
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+InaccessiblePaths=/var/lib/gateway-cn
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_UNIX AF_INET
+# ECS metadata, Chengdu internal OSS addresses and the two configured DNS resolvers.
+IPAddressDeny=any
+IPAddressAllow=100.100.100.200 100.115.155.11 100.115.155.12/30 100.115.155.16/31 100.115.155.18 223.5.5.5 223.6.6.6
+LimitCORE=0
+TasksMax=24
+MemoryMax=224M
+Nice=5
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=240
+
+[Install]
+WantedBy=multi-user.target

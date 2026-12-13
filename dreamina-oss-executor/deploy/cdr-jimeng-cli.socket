@@ -1,0 +1,12 @@
+[Unit]
+Description=Private CLI channel for the Chengdu OSS worker
+
+[Socket]
+ListenSequentialPacket=/run/cdr-jimeng-cli.sock
+SocketUser=cdr-oss-check
+SocketMode=0600
+RemoveOnStop=yes
+Backlog=1
+
+[Install]
+WantedBy=sockets.target

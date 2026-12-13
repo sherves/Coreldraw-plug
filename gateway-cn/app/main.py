@@ -291,7 +291,7 @@ def create_app(
                 yield
             else:
                 async with httpx.AsyncClient(
-                    transport=executor_transport, timeout=httpx.Timeout(None, connect=8),
+                    transport=executor_transport or oss.transport(), timeout=httpx.Timeout(None, connect=8),
                     follow_redirects=False, trust_env=False, headers={"Accept-Encoding": "identity"},
                     limits=httpx.Limits(max_connections=config.dreamina_max_concurrent),
                 ) as executor_client:
