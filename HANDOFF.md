@@ -8,6 +8,8 @@
 
 ## 0. 一句话现状
 
+**2026-12-13 Codex V3**：`50f5b10` 仅隔离订单原型；海外实际 1 vCPU / 958 MiB，1/2/3 路与 8 张单合成回放 36/36，门店生产仍禁用 Codex。官方原生计入 Codex 用量，未证实可程序化复现网页 Instant。下一步需业主授权本人单图对照，不能按旧 §3.3 直接导入三个个人号。[证据与决策](docs/surveys/codex-v3-lab-results.md) · [Windows V3.1 模拟说明](docs/deployments/codex-windows-v3.1.md)。
+
 **2026-12-13 即梦续接**：生产国内网关 `e12eeff` 即梦仍关闭。`6bb6cea` 常驻执行器已部署成都 ECS，Flash 上限 0，HTTPS QA 仅回环开放。蓝银、墨绿两批共 8 张 2560×1440 PNG 经内网 OSS、5090 Rust 下载模块与 Mac 双端取回，断连回滚及原单续交付通过。下一步由 Windows AI 按 [V4.3](docs/deployments/jimeng-windows-v4.3.md) 接正式 UI 和 CDR，Mac 侧在联调时提供临时转发。详见[即梦实测与回滚](docs/deployments/jimeng-oss-chengdu.md)。
 
 **2026-12-13 V4 云端**：国内、海外网关已部署 `60b2965`，见[发布及回滚记录](docs/deployments/gateway-v4-20261213.md)、[Windows 接口契约](docs/deployments/gateway-contract-v4.md)。Nano 已配置；即梦和 Codex 均关闭。Codex 完成无账号隔离探测，未部署生产账号。Windows 另有独立主线，按 5090 桌面 V4 交接及实际 Git 状态接续，下面免安装版为历史对照。
@@ -92,9 +94,9 @@ Phase 2 按根目录 [PHASE2_UPGRADE_PLAN.md](PHASE2_UPGRADE_PLAN.md) 推进。�
 - 已从 5090 所在网络实测连接 `64.186.254.39:10443` 成功，`https://gw.birdiecut.cn/` 返回 HTTP 200。若正式门店使用不同网络，仍须从店内 Windows 执行 `Test-NetConnection 64.186.254.39 -Port 10443` 复测。
 - 再用门店客户端持店员口令拉取订阅、建立 VLESS+REALITY 隧道、经回环 SOCKS 访问海外网关 `http://127.0.0.1:8000/healthz`；复测其他地址/端口/UDP/错误凭证均被拒。
 
-### 3.3 【可选补充】Codex 订阅桥接部署
-- 现状：gateway-overseas 的 Codex 通道指向 `127.0.0.1:8787`，桥接未部署，选中 Codex 会返回**干净 502**（非崩溃）。Nano Banana 3 已是可靠主力，此项不阻塞使用。
-- 需要：业主提供 **3 个 Codex 账号凭证**。协调者经 SSH/SCP 秘密传入海外机受保护目录（不经任何 AI 提示词、不进 git），再部署桥接（设计见 `docs/surveys/codex-sub-image-bridge.md`）。
+### 3.3 Codex V3 隔离验证
+- 现状：gateway-overseas 的 Codex 通道指向 `127.0.0.1:8787`，桥接未部署，v1 能力关闭，禁用时生成返回 503 和 `X-CDR-Submission: not-submitted`。Nano Banana 3 已是可靠主力。
+- 先确认真实用量与授权范围，再决定门店使用的上游、预算和并发。`codex_lab` 不在生产路由；旧[订阅桥接调研](docs/surveys/codex-sub-image-bridge.md)只作技术背景。
 - 部署前复测海外机可用内存（门槛 250 MiB），给桥接设 `MemoryMax`。
 
 ### 3.4 【远期】`gw.hongtaozhouji.com` 过 ICP 后切回
