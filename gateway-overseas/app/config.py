@@ -26,6 +26,18 @@ class Settings(BaseSettings):
     codex_timeout_seconds: float = Field(40, ge=15, le=40)
     codex_queue_timeout_seconds: float = Field(90, ge=1, allow_inf_nan=False)
 
+    codex_v2_enabled: bool = False
+    codex_v2_bridge_bearer: SecretStr | None = None
+    codex_v2_state_dir: Path = Path("/var/lib/gateway-overseas/codex_v2")
+    codex_v2_model: str = Field("gpt-image-2", min_length=1)
+    codex_v2_max_concurrent: int = Field(3, ge=1, le=3)
+    codex_v2_max_n_normal: int = Field(8, ge=1, le=12)
+    codex_v2_max_n_fast: int = Field(3, ge=1, le=8)
+    codex_v2_fast_enabled: bool = False
+    codex_v2_item_timeout_seconds: float = Field(180, ge=15, le=360, allow_inf_nan=False)
+    codex_v2_lane_cooldown_seconds: float = Field(3, ge=0, le=60, allow_inf_nan=False)
+    codex_v2_unknown_quarantine_seconds: float = Field(60, ge=5, le=600, allow_inf_nan=False)
+
     gemini_mode: Literal["api_key", "vertex"] = "api_key"
     gemini_api_key: SecretStr | None = None
     gemini_image_model: str = Field(
