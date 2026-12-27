@@ -13,11 +13,12 @@ from .errors import GatewayError
 
 DEFAULT_URL = "http://127.0.0.1:18090"
 TOTAL_TIMEOUT = 65.0  # Headless owns the 60 s budget. Allow time for the tunnel and final frame.
+CAPABILITIES_TIMEOUT = 4.0
 MAX_BODY_BYTES = 1_048_576
 LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
 RESPONSE_HEADERS = (
     "content-type", "content-encoding", "cache-control", "retry-after",
-    "x-request-id", "x-ctm-operation",
+    "x-request-id", "x-ctm-operation", "x-ctm-session",
 )
 
 
@@ -89,12 +90,13 @@ async def forward(request: Request, path: str) -> StreamingResponse:
         raise GatewayError(503, "Invalid headless URL")
 
     post = request.method == "POST"
+    timeout = TOTAL_TIMEOUT if post else CAPABILITIES_TIMEOUT
     if post:
         _check_content_length(request)
     # Preserve duplicates so headless can reject ambiguous operation/request IDs.
     headers = [
         (k, v) for k, v in request.headers.raw
-        if k.lower() in (b"x-request-id", b"x-ctm-operation", b"content-type")
+        if k.lower() in (b"x-request-id", b"x-ctm-operation", b"x-ctm-session", b"content-type")
     ]
     headers.extend([
         (b"authorization", b"Bearer " + token.encode("ascii")),
@@ -105,17 +107,16 @@ async def forward(request: Request, path: str) -> StreamingResponse:
     outbound = client.build_request(
         request.method, base + path, headers=headers,
         content=_limited_body(request) if post else None,
-        timeout=httpx.Timeout(TOTAL_TIMEOUT, connect=2.0),
+        timeout=httpx.Timeout(timeout, connect=2.0),
     )
     outbound.headers.pop("cookie", None)
-    deadline = anyio.current_time() + TOTAL_TIMEOUT
+    deadline = anyio.current_time() + timeout
     try:
-        with anyio.fail_after(TOTAL_TIMEOUT):
+        with anyio.fail_after(timeout):
             upstream = await client.send(outbound, stream=True, follow_redirects=False)
     except (TimeoutError, httpx.TimeoutException):
         raise GatewayError(504, "Headless request timed out") from None
-    except httpx.HTTPError as exc:
-        if post and isinstance(exc, httpx.WriteError):
-            raise GatewayError(413, "Chutumao request exceeds 1 MiB") from None
+    except httpx.HTTPError:
+        # Only the length check and byte counter can establish an oversized body.
         raise GatewayError(502, "Headless service unavailable") from None
     return _HeadlessStream(upstream, deadline)

@@ -285,3 +285,49 @@ async def test_v2_cancel_and_failure_states(tmp_path):
             assert s_500["counts"]["unknown"] == 1
             assert s_500["counts"]["queued"] == 1
             assert s_500["wait_reason"] == "check_original"
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("busy", [429, 409])
+async def test_requeue_only_before_submission(tmp_path, busy):
+    calls = []
+    async def bridge(request):
+        calls.append((request.headers["x-client-request-id"], request.content))
+        if len(calls) == 1:
+            headers = {"X-CDR-Submission": "not-submitted"} if busy == 429 else {}
+            return httpx.Response(busy, headers=headers, json={"error": {"code": "account_busy"}})
+        data = base64.b64encode(png(1024, 1024, color=2, tag=b"retry")).decode()
+        return httpx.Response(200, json={"data": [{"b64_json": data}]})
+
+    app = create_app(_settings(tmp_path), transport=httpx.MockTransport(bridge))
+    async with app.router.lifespan_context(app), httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        caps = await client.get("/api/v2/codex/capabilities", headers=AUTH)
+        assert caps.json()["supports_image_edits"] is False
+        job = await client.post("/api/v2/codex/jobs", headers={**AUTH, "Idempotency-Key": str(uuid4())},
+                                json={"prompt": "blue", "n": 1})
+        result = await _poll_done(client, job.json()["job_id"])
+        assert result["counts"]["ready"] == 1
+        assert len(calls) == 2 and calls[0] == calls[1]
+
+
+def test_requeue_respects_cancel_and_original_deadline(tmp_path):
+    from app.codex_v2 import CodexV2Store, Order, QUEUE_TTL_SECONDS
+    now = 100.
+    store = CodexV2Store(tmp_path / "queue", max_concurrent=1, max_n_normal=2, max_n_fast=1,
+                         fast_enabled=False, cooldown=0, unknown_quarantine=180, clock=lambda: now)
+    try:
+        for cancel in (True, False):
+            job = store.submit("owner", str(uuid4()), Order(n=1, prompt="test"))
+            work = store.claim(lambda _: True)
+            store.sweep()
+            if cancel:
+                store.cancel("owner", job)
+            store.requeue(work, 3)
+            assert store.claim(lambda _: True) is None
+            now += QUEUE_TTL_SECONDS
+            store.sweep()
+            assert store.status("owner", job)["counts"]["cancelled" if cancel else "not_submitted"] == 1
+    finally:
+        store.close()

@@ -34,7 +34,7 @@ def test_capabilities(tmp_path, caplog):
         assert request.headers["x-request-id"] == RID
         assert "cookie" not in request.headers
         assert request.extensions["timeout"]["connect"] == 2
-        assert request.extensions["timeout"]["read"] == 65
+        assert request.extensions["timeout"]["read"] == 4
         return httpx.Response(200, json={"vision": True}, headers={"X-Request-Id": RID})
 
     with TestClient(gateway(tmp_path, upstream)) as client:
@@ -144,7 +144,7 @@ def test_headless_error_passthrough(tmp_path):
 
 
 def test_header_deadline_is_enforced(tmp_path, monkeypatch):
-    monkeypatch.setattr(chutumao, "TOTAL_TIMEOUT", 0.05)
+    monkeypatch.setattr(chutumao, "CAPABILITIES_TIMEOUT", 0.05)
 
     async def upstream(request):
         await asyncio.sleep(1)

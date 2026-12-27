@@ -61,7 +61,7 @@ def test_allowed_base_and_timeout(tmp_path, monkeypatch, base):
     def upstream(request):
         assert str(request.url) == base + "/v1/chutumao/capabilities"
         assert request.extensions["timeout"]["connect"] == 2
-        assert request.extensions["timeout"]["read"] == 65
+        assert request.extensions["timeout"]["read"] == 4
         return httpx.Response(200, json={})
 
     with TestClient(gateway(tmp_path, upstream)) as client:
@@ -108,7 +108,7 @@ def test_exact_body_limit_allowed(tmp_path):
         assert client.post(POST, headers=SHOP, content=b"x" * LIMIT).status_code == 200
 
 
-@pytest.mark.parametrize("method,path,status", [("POST", POST, 413), ("GET", CAP, 502)])
+@pytest.mark.parametrize("method,path,status", [("POST", POST, 502), ("GET", CAP, 502)])
 def test_write_error_mapping(tmp_path, method, path, status):
     def upstream(request):
         raise httpx.WriteError("private detail")
@@ -117,3 +117,14 @@ def test_write_error_mapping(tmp_path, method, path, status):
         response = client.request(method, path, headers=SHOP)
     assert response.status_code == status
     assert "private detail" not in response.text
+
+
+def test_inference_forwards_session_and_uses_full_timeout(tmp_path):
+    def upstream(request):
+        assert request.extensions["timeout"]["read"] == 65
+        assert request.headers["x-ctm-session"] == "same-thread"
+        return httpx.Response(200, headers={"X-CTM-Session": "same-thread"})
+
+    with TestClient(gateway(tmp_path, upstream)) as client:
+        result = client.post(POST, headers={**SHOP, "X-CTM-Session": "same-thread"}, json={})
+        assert result.headers["x-ctm-session"] == "same-thread"

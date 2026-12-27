@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import fcntl
 import hashlib
+import json
 import os
 import sqlite3
 import stat
@@ -39,6 +40,31 @@ class CodexV2Error(Exception):
         super().__init__(code)
         self.status = status
         self.code = code
+
+
+class NotSubmitted(Exception):
+    """The bridge could not acquire a lease. No provider request was made."""
+
+    def __init__(self, response: httpx.Response):
+        hint = response.headers.get("retry-after", "")
+        seconds = int(hint) if hint.isascii() and hint.isdigit() and len(hint) <= 9 else 1
+        self.delay = max(1, min(seconds, QUEUE_TTL_SECONDS))
+
+
+async def _account_busy(response: httpx.Response) -> bool:
+    data = bytearray()
+    async for chunk in response.aiter_bytes():
+        if len(data) + len(chunk) > 4096:
+            return False
+        data.extend(chunk)
+    try:
+        payload = json.loads(data)
+    except ValueError:
+        return False
+    if not isinstance(payload, dict):
+        return False
+    error = payload.get("error", payload)
+    return isinstance(error, dict) and error.get("code") == "account_busy"
 
 
 class ConfirmedFailure(Exception):
@@ -122,6 +148,8 @@ class CodexV2Store:
             """
         )
         with self.db:
+            if "retry_at" not in {r[1] for r in self.db.execute("PRAGMA table_info(items)")}:
+                self.db.execute("ALTER TABLE items ADD COLUMN retry_at REAL")
             self.db.execute(
                 "UPDATE items SET state='unknown', ended=COALESCE(ended, ?) WHERE state='running'",
                 (self.clock(),),
@@ -142,7 +170,7 @@ class CodexV2Store:
             )
             self.db.execute(
                 """UPDATE jobs SET prompt=NULL WHERE prompt IS NOT NULL AND
-                   NOT EXISTS (SELECT 1 FROM items WHERE job=jobs.id AND state='queued')"""
+                   NOT EXISTS (SELECT 1 FROM items WHERE job=jobs.id AND state IN ('queued','running'))"""
             )
 
     def _busy_lanes(self, *, for_dispatch: bool) -> set[str]:
@@ -196,6 +224,7 @@ class CodexV2Store:
             }
         return {
             "default_speed": "normal",
+            "supports_image_edits": False,
             "aspect_ratios": list(CODEX_SIZES),
             "modes": modes_payload,
         }
@@ -232,15 +261,15 @@ class CodexV2Store:
 
     def claim(self, is_authorized: Callable[[str], bool]) -> Work | None:
         with self.db:
+            now = self.clock()
             candidates = self.db.execute(
                 """SELECT jobs.*, min(idx) AS idx FROM jobs
                    JOIN items ON jobs.id = items.job
-                   WHERE items.state = 'queued'
+                   WHERE items.state = 'queued' AND (retry_at IS NULL OR retry_at <= ?)
                      AND NOT EXISTS (SELECT 1 FROM items u WHERE u.job = jobs.id AND u.state = 'unknown')
                    GROUP BY jobs.id
-                   ORDER BY turn, created, jobs.rowid"""
+                   ORDER BY turn, created, jobs.rowid""", (now,)
             ).fetchall()
-            now = self.clock()
             for row in candidates:
                 job_id, speed = row["id"], row["speed"]
                 if now - row["created"] >= QUEUE_TTL_SECONDS or not is_authorized(row["owner"]):
@@ -263,6 +292,22 @@ class CodexV2Store:
                 )
                 return Work(job_id, row["idx"], lane, speed, row["prompt"], row["aspect"])
         return None
+
+    def requeue(self, work: Work, delay: int) -> None:
+        # Keep the original order, candidate ID and queue deadline across restarts.
+        with self.db:
+            now = self.clock()
+            changed = self.db.execute(
+                """UPDATE items SET state=CASE
+                       WHEN (SELECT prompt FROM jobs WHERE id=items.job) IS NULL THEN 'cancelled'
+                       WHEN (SELECT created FROM jobs WHERE id=items.job) <= ? THEN 'not_submitted'
+                       ELSE 'queued' END,
+                       lane=NULL, started=NULL, retry_at=?
+                   WHERE job=? AND idx=? AND state='running'""",
+                (now - QUEUE_TTL_SECONDS, now + delay, work.job_id, work.index),
+            )
+            if not changed.rowcount:
+                raise ValueError("Unexpected item state transition")
 
     def finish(self, job_id: str, index: int, state: str, entry: CacheEntry | None = None) -> None:
         if state not in ("ready", "failed", "unknown", "not_submitted") or (state == "ready") != bool(entry):
@@ -294,6 +339,7 @@ class CodexV2Store:
     def cancel(self, owner: str, job_id: str) -> dict:
         self._owned(owner, job_id)
         with self.db:
+            self.db.execute("UPDATE jobs SET prompt=NULL WHERE id=?", (job_id,))
             self.db.execute("UPDATE items SET state='cancelled' WHERE job=? AND state='queued'", (job_id,))
         return self.status(owner, job_id)
 
@@ -414,6 +460,12 @@ class CodexV2Service:
             headers=headers,
             json=payload,
         ) as response:
+            submission = response.headers.get("x-cdr-submission")
+            if (response.status_code == 429 and submission == "not-submitted") or (
+                response.status_code == 409 and submission in (None, "not-submitted")
+                and await _account_busy(response)
+            ):
+                raise NotSubmitted(response)
             if response.status_code in (400, 401, 403, 404, 422, 429, 503):
                 raise ConfirmedFailure(f"Bridge rejected with HTTP {response.status_code}")
             if response.status_code != 200:
@@ -432,17 +484,23 @@ class CodexV2Service:
 
     async def _run_one(self, work: Work) -> None:
         state, entry = "unknown", None
+        retry_delay = None
         try:
             with anyio.fail_after(self.settings.codex_v2_item_timeout_seconds):
                 result = await self._call_bridge(work)
             if isinstance(result, CacheEntry):
                 state, entry = "ready", result
+        except NotSubmitted as busy:
+            retry_delay = busy.delay
         except ConfirmedFailure:
             state = "failed"
         except Exception:
             pass
         finally:
-            self.store.finish(work.job_id, work.index, state, entry)
+            if retry_delay is not None:
+                self.store.requeue(work, retry_delay)
+            else:
+                self.store.finish(work.job_id, work.index, state, entry)
 
     async def _loop(self) -> None:
         async with asyncio.TaskGroup() as tasks:
