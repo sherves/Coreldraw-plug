@@ -162,3 +162,32 @@ def test_transport_errors_are_sanitized(tmp_path, caplog, error, status):
         response = client.get(CAP, headers=SHOP)
     assert response.status_code == status
     assert "fake-headless" not in response.text + caplog.text
+
+
+def test_cdr_task_passthrough_and_scope_isolation(tmp_path, monkeypatch, caplog):
+    monkeypatch.setenv("CHUTUMAO_CDR_TOKEN", "fake-cdr-service")
+
+    def upstream(request):
+        if request.headers["x-ctm-operation"] == "cdr":
+            assert request.headers["authorization"] == "Bearer fake-cdr-service"
+            assert request.headers.get_list("x-ctm-task") == ["fake-task", "duplicate"]
+        else:
+            assert request.headers["authorization"] == "Bearer fake-headless"
+            assert "x-ctm-task" not in request.headers
+        return httpx.Response(422, headers={"x-ctm-task": "private"})
+
+    with TestClient(gateway(tmp_path, upstream)) as client:
+        for op in ("cdr", "review", "plan"):
+            headers = [*SHOP.items(), ("x-ctm-operation", op), ("x-ctm-task", "fake-task"),
+                       ("x-ctm-task", "duplicate")]
+            result = client.post(POST, headers=headers, json={})
+            assert result.status_code == 422
+            assert "x-ctm-task" not in result.headers
+    assert "fake-task" not in caplog.text and "fake-cdr-service" not in caplog.text
+
+
+def test_cdr_never_falls_back_to_gateway_token(tmp_path, monkeypatch):
+    monkeypatch.delenv("CHUTUMAO_CDR_TOKEN", raising=False)
+    with TestClient(gateway(tmp_path, lambda _: pytest.fail("unexpected request"))) as client:
+        result = client.post(POST, headers={**SHOP, "X-CTM-Operation": "cdr"}, json={})
+        assert result.status_code == 503

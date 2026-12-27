@@ -68,7 +68,11 @@ async def _limited_body(request: Request) -> AsyncIterator[bytes]:
 async def forward(request: Request, path: str) -> StreamingResponse:
     if os.getenv("CHUTUMAO_ENABLED", "").strip().lower() not in {"true", "1", "yes", "on"}:
         raise GatewayError(503, "Chutumao is disabled")
-    token = os.getenv("CHUTUMAO_GATEWAY_TOKEN", "").strip()
+    # CDR has its own service identity. Never promote a shop credential or
+    # forward the short-lived task header to legacy operations.
+    cdr = request.method == "POST" and request.headers.getlist("x-ctm-operation") == ["cdr"]
+    credential = "CHUTUMAO_CDR_TOKEN" if cdr else "CHUTUMAO_GATEWAY_TOKEN"
+    token = os.getenv(credential, "").strip()
     if not token or any(not 33 <= ord(c) <= 126 for c in token):
         raise GatewayError(503, "Chutumao credential unavailable")
 
@@ -97,6 +101,7 @@ async def forward(request: Request, path: str) -> StreamingResponse:
     headers = [
         (k, v) for k, v in request.headers.raw
         if k.lower() in (b"x-request-id", b"x-ctm-operation", b"x-ctm-session", b"content-type")
+        or (cdr and k.lower() == b"x-ctm-task")
     ]
     headers.extend([
         (b"authorization", b"Bearer " + token.encode("ascii")),
