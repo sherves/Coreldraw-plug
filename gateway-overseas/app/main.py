@@ -17,7 +17,7 @@ from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import ValidationError
 
-from . import codex_sub_adapter, codex_v2, nanobanana_adapter
+from . import chutumao, codex_sub_adapter, codex_v2, nanobanana_adapter
 from .config import Settings
 from .errors import GatewayError
 from .image_formats import cache_encoded_image
@@ -117,8 +117,9 @@ def create_app(
                 transport=transport, timeout=None, trust_env=False, follow_redirects=False,
                 limits=httpx.Limits(max_connections=12, max_keepalive_connections=6),
                 headers={"Accept-Encoding": "identity"},
-            ) as client:
+            ) as client, httpx.AsyncClient(transport=transport, trust_env=False) as headless:
                 application.state.settings = config
+                application.state.chutumao_client = headless
                 application.state.shop_token_hashes = tuple(
                     hashlib.sha256(token.get_secret_value().encode()).digest()
                     for token in config.shop_tokens
@@ -193,6 +194,14 @@ def create_app(
             "codex": {**codex_sub_adapter.CAPABILITIES, "enabled": application.state.codex.enabled},
             "nanobanana": {**nanobanana_adapter.CAPABILITIES, "enabled": application.state.nanobanana.enabled},
         }, headers={"Cache-Control": "no-store"})
+
+    @application.get("/api/v1/chutumao/capabilities", dependencies=business)
+    async def chutumao_capabilities(request: Request):
+        return await chutumao.forward(request, "/v1/chutumao/capabilities")
+
+    @application.post("/api/v1/chutumao/responses", dependencies=business)
+    async def chutumao_responses(request: Request):
+        return await chutumao.forward(request, "/v1/responses")
 
     @application.post("/api/v1/source", dependencies=business, status_code=201)
     async def upload_source(request: Request):
