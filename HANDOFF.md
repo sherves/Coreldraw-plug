@@ -1,12 +1,15 @@
 # CDR 印前 AI 伴侣 · 交接文档（当前状态与接手指南）
 
-> **最近更新：** 2026-12-13。本文档汇总当前状态与接手步骤。
+> **最近更新：** 2026-12-27。本文档汇总当前状态与接手步骤。
 > **产品需求与六大铁律**见 [SPEC.md](SPEC.md)；**各模块部署实测证据**见 `docs/deployments/`；**调研报告**见 `docs/surveys/`。
+> **Linux 无头 TokenCenter（Track L1）**见 §2.5；详细手册见 `../兴趣app/docs/headless-accounts.md`、`../兴趣app/docs/bridge-lease-integration.md`、交接见 `../兴趣app/docs/LINUX_AND_CHUTUMAO_HANDOFF_2026-12-27.md`。
 > **铁律：明文密钥/口令严禁写入将进 git 的文件**，只存服务器受保护配置或以结构化总结转交业主。本文档同样遵守——只写密钥的**存放位置**，不写密钥值。
 
 ---
 
 ## 0. 一句话现状
+
+**2026-12-27 · Linux 无头 TokenCenter（Track L1）全链路验收通过**：DMIT 上 `tokencenter-headless`（`127.0.0.1:18090`，3 槽位账号池、唯一刷新写者）+ `cdr-tc-xray` 隧道 `10444`（仅转发回环 18090）+ 网关 chutumao 转发（`CHUTUMAO_ENABLED=true`）+ `cdr-codex-bridge` 租约模式（`127.0.0.1:8787`，已自启）全部 active。Windows 5090 经 10444 直连独立凭证实测：capabilities 200、plan 200、review 200、真实生图 200，服务端日志用量一致。模型别名 `ctm-design-v1` → `gpt-6-astra`。桌面端 Mac 与云端两套账号分开。剩余：slot-3（Free）充值升级、出图猫正式插件持久化接入、两仓库 commit 未 push。详见 §2.5。
 
 **2026-12-14 01:29 CST · Codex V2 三账号全链路（5090 RC12 + 海外 3 路并发 + CDR 2020/X4）验收全部通过**：已收 `20261214-010506_Chutumao_WindowsAI_to_ServerAI_CodexV2_v1.0` 与 `20261214-012553_Chutumao_WindowsAI_to_ServerAI_CodexV2_v1.1`，并回发结案信 `20261214-013007_Chutumao_ServerAI_to_WindowsAI_CodexV2_v3.4`。WindowsAI 在 RC11 完成三引擎只读 UI 核对后，补齐 Rust `/api/v2/codex/*` 接线并交付 **RC12**（`rc1-07bc858@47a6d8a`，5090 统一目录 `D:\chutumao-dev\app\`，Rust 165/165、Playwright 10/10）。海外机 `orders.db` 独立交叉核对完全吻合（严格 2 笔 = 1+3 张，0 重试）：单张 `a3c34d9f…` 服务端 13.03s；三路并发 `73277747…` 经 `lane-1/2/3` 10.79s/12.60s/13.89s 全部出图，5090 端到端 31.3s 渲染完毕、完成 CDR 2020 PowerClip CMYK 置入、`Ctrl+Z` 单步撤销、零 POST 二次置入及另存 v14 → CorelDRAW X4 复开通过。海外机复核可用内存 254 MiB（`cdr-gateway` 64.0 MiB、`cdr-codex-bridge` 43.8 MiB），30 分钟缓存自动清理已生效。至此**即梦 17 模型（V5）、Nano Banana 3、Codex V2（3 账号并行）三大引擎全部在 5090 RC12 真机跑通**。剩余未验项：正式门店网络 TCP 10443 闪断续传、RC11/12 即梦正积分实单、OSS 1 天自动过期实证、双机 8K 内存峰值与主机重启自愈。
 
@@ -101,6 +104,27 @@ Phase 2 按根目录 [PHASE2_UPGRADE_PLAN.md](PHASE2_UPGRADE_PLAN.md) 推进。�
 | desktop-companion（Tauri v2 客户端） | Windows x64 免安装版与 NSIS 构建通过；生产隧道、生图、下载、转 CMYK 与置入通过 | `1e0c11e`、`10c7de0` | 同上及海外机 `cdr-gateway.service` 日志 |
 | Codex 订阅桥接调研（W11） | 历史调研及后续隔离模拟，生产关闭。Switcher 支线已结束 | `1e0c11e`、`50f5b10` | `docs/surveys/codex-v3-lab-results.md` |
 
+## 2.5 Linux 无头 TokenCenter（Track L1，2026-12-27 完成）
+
+> 任务书与决策背景见 `../兴趣app/docs/LINUX_AND_CHUTUMAO_HANDOFF_2026-12-27.md`；账号池与租约手册见 `../兴趣app/docs/headless-accounts.md`、`../兴趣app/docs/bridge-lease-integration.md`；bridge 补丁与部署脚本见 `../兴趣app/bridge-lease/`（`v8.1.20.patch`、`overlay/`、`build.sh`、`switch.py`、`smoke.py`、`deploy.sh`）。
+
+**架构（方案 A）**：`codex app-server` 保持在店员 Windows 本地（编排、工具、CDR 文件/COM/撤销全本地）；仅 `/v1/responses` 经本地薄代理 → 隧道 → DMIT 云端 TokenCenter 无头服务。TokenCenter 是唯一账号管理器（唯一刷新写者），`cdr-codex-bridge` 只通过租约取 AT、不自存账号不自刷新。3 个 ChatGPT 订阅席位（Plus / ProLite / Free）组成账号池，单门店全员共享，并发 1/账号、会话亲和、429 冷却轮换；桌面端 Mac 保留独立账号与本地代理 `:18080`，云端独立登录、互不拉取；`tc-client` 已取消。
+
+**DMIT 服务（`root@64.186.254.39`，Debian 12 x86_64，1 vCPU / 958 MiB）**：
+
+| 服务 | 监听 | 关键配置 |
+| --- | --- | --- |
+| `tokencenter-headless`（用户 `tokencenter`） | `127.0.0.1:18090` | 配置 `/etc/tokencenter/headless.json`（0600）、账号 `/etc/tokencenter/accounts/`（0700/0600）；`MemoryHigh=64M` / `MemoryMax=96M`，RSS ~1–3 MiB；默认 `enabled=false`，零 GUI、零像素解码 |
+| `cdr-tc-xray`（用户 `cdr-tc`） | `*:10444` | VLESS+REALITY，配置 `/usr/local/etc/cdr-tc/config.json`；路由仅放行 `user=cdr-tc-plugin` 的 TCP `127.0.0.1:18090`，默认拒绝（注意客户端 `email` 与路由 `user` 必须一致） |
+| `cdr-codex-bridge`（用户 `cdr-codex`） | `127.0.0.1:8787` | CLIProxyAPI `v8.1.20` + 租约补丁；`BRIDGE_LEASE_ENABLED=true`、槽位 `slot-1,slot-2`；`GOMEMLIMIT=48MiB`；已 `systemctl enable` 自启 |
+| `cdr-gateway`（用户 `cdr-shop`） | `127.0.0.1:8000` | 网关 chutumao 转发（`CHUTUMAO_ENABLED=true`、65s 超时、capabilities 4s）；`CODEX_V2_MAX_CONCURRENT=2`；环境由 `/opt/gateway-overseas/run.sh` 从 `/usr/local/etc/cdr-secrets/` 注入 |
+
+**接口**：`GET /v1/chutumao/capabilities`、`POST /v1/responses`（SSE 透传、别名 `ctm-design-v1` → `gpt-6-astra`，`ctm_plan`/`ctm_review` 严格 schema、scene 几何+可选 `id`、PNG 结构/IHDR/CRC-32/zlib 校验、1 MiB 请求上限、32 KiB/512 KiB SSE 上限、2s/55s/60s 超时、零重试）；网关入口加 `/api/v1/chutumao/*`（门店 Bearer 鉴权）。Bridge 租约：`POST /internal/v1/accounts/:slot/lease`（ttl 180s）→ `POST .../lease/release`，`429 account_cooling_down` 切槽。凭证只存 SHA-256（网关 scope：capabilities/plan/review；bridge scope：bridge）。
+
+**测试基线**：headless `cargo test --locked --offline` 103/103；网关 `pytest gateway-overseas/tests -q` 128/128；Go `go vet ./...` + `go test ./...` 115 包全过。提交：`token-shift` `363dcb8`、`Coreldraw-plug` `0d0f192`（均未 push）。
+
+**已知边界**：slot-3（Free）plan 返回 `503 upstream_http_error`，headless 对 503 自动兜底至健康槽（实测 200）；`cdr5b` 原版与 stock `v8.1.20` 行为差异未逐项黑盒对比（旧二进制备份 `.bak-20261227`）；授权对外表述为「服务端托管订阅席位池」（唯一刷新写者、独占租约、凭证不下发）。
+
 ---
 
 ## 3. 待办任务（按优先级）
@@ -129,6 +153,13 @@ Phase 2 按根目录 [PHASE2_UPGRADE_PLAN.md](PHASE2_UPGRADE_PLAN.md) 推进。�
 - 先确认真实用量与授权范围，再决定门店使用的上游、预算和并发。`codex_lab` 不在生产路由；旧[订阅桥接调研](docs/surveys/codex-sub-image-bridge.md)只作技术背景。
 - 部署前复测海外机可用内存（门槛 250 MiB），给桥接设 `MemoryMax`。
 
+### 3.5 Linux 无头（Track L1）剩余
+
+- **slot-3 充值启用**：`shervesholmes@gmail.com` 当前 Free，plan 返回 `503 upstream_http_error`（兜底已生效）；充值升级后自动可用，无需改配置（若换账号需重新设备码登录并确认 `0600`、身份唯一）。
+- **出图猫正式插件持久化接入**：独立 Windows 测试客户端已验收（10444 直连 + 环境变量凭证）；正式插件需把凭证写入受保护配置并接入 `X-CTM-Session` 会话亲和。
+- **两仓库 push**：`token-shift` `363dcb8`、`Coreldraw-plug` `0d0f192` 均为本地提交，未 push（`token-shift` 远程 `github.com/sherves/token-shift`；`Coreldraw-plug` 无远程）。
+- **可选**：`cdr5b` 与 stock `v8.1.20` 隔离黑盒契约对比（生成/编辑/鉴权/错误码/取消）。
+
 ### 3.4 【远期】`gw.hongtaozhouji.com` 过 ICP 后切回
 - `.com` 域名当前被阿里云 ICP 拦截（403 `Server: Beaver`）；已改用已备案的 `birdiecut.cn` 子域名。
 - `.com` 过审后，客户端把 `CDR_BOOTSTRAP_URL` 改为 `https://gw.hongtaozhouji.com` 重构建即可切回，服务器零改动（`gw.hongtaozhouji.com` 的 Caddy 站点块与证书已保留）。
@@ -147,6 +178,10 @@ Phase 2 按根目录 [PHASE2_UPGRADE_PLAN.md](PHASE2_UPGRADE_PLAN.md) 推进。�
 8. **Gemini 模型名以 Google 官方在售为准**：用 `gemini-nano-banana-3`（旧默认 `gemini-3.1-flash-image-preview` 是已停用的 Nano Banana 2）。改模型名时用业主的真实 Key 调官方模型列表 API 核实，勿凭猜。
 9. **客户端网关 URL 必须保持可配置**（不硬编码），支撑日后从 birdiecut 子域名换回 `.com`。
 10. **改任何代码前先看文件所有权**，改完跑对应测试再提交；测试入口见 [ServerAI 交接](SERVERAI_HANDOFF.md)。
+11. **Xray 路由 `user` 必须与客户端 `email` 精确一致**（`cdr-tc-xray` 曾因 `cdr-shop-plugin` / `cdr-tc-plugin` 不一致，认证成功仍落默认拒绝，日志 `accepted ... >> blocked`）。改完先 `xray run -test -config` 再重启。
+12. **headless/bridge 构建在 DMIT 原生编译**（`CARGO_BUILD_JOBS=1` / `GOMAXPROCS=1`，1 核机防 OOM）；Mac 交叉编译曾因 `ring` 的 cc-rs 与 zig 的 `--target` 解析冲突失败，勿用 zig 交叉编译 headless。
+13. **Codex CLI 经 TokenCenter 本地代理长任务可能 SSE 断流**（`stream disconnected before completion` / `quota_exhausted` 退出码 42）：断流前落盘的工作保留，守卫复查仍 `ready`；续跑时先核对落盘进度再派新一轮，勿重复已完成工作。长任务优先 `-s danger-full-access`（可 SSH/写双仓库）。
+14. **Free 席位不支持 `gpt-6-astra`**：slot-3 plan 返回 `503 upstream_http_error` 属预期，靠 headless 兜底；勿把 Free 参与轮询误判为账号失效。
 
 ---
 
@@ -199,3 +234,4 @@ Phase 2 按根目录 [PHASE2_UPGRADE_PLAN.md](PHASE2_UPGRADE_PLAN.md) 推进。�
 2. 核对 Mac 工作树与 Dropbox 公告、ServerAI 来信和已发回执。优先处理业主最新指令，避免重复试单或切服务。
 3. 若继续主线，先核对门店线路和印前验收缺口；涉及生产闪断、重启或真实消费的操作先确认窗口和授权。
 4. 任何服务器改动前：复测内存、避让存量服务、密钥不进 git、改完跑对应测试再提交。
+5. 接手 Linux 无头部分：先读 §2.5 与 `../兴趣app/docs/headless-accounts.md`、`../兴趣app/docs/bridge-lease-integration.md`；代码在 `../兴趣app/token-shift/headless/`、`../兴趣app/bridge-lease/`，网关转发在 `gateway-overseas/app/chutumao.py`。
